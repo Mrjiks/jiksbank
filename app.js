@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.3.4'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.4.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -1281,7 +1281,39 @@
       // =========================================================================
       // 4. DYNAMIC CATEGORY HELPERS (ADD, DELETE, SAFE 'GENERAL' FALLBACK)
       // =========================================================================
+      function isDarkTheme() {
+        return document.documentElement.getAttribute('data-theme') === 'dark';
+      }
+
+      /** Mixes a #rrggbb colour with white (amount 0..1). */
+      function lightenHex(hex, amount) {
+        var m = String(hex || '').match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+        if (!m) return hex;
+        return 'rgb(' + [m[1], m[2], m[3]].map(function (h) {
+          var v = parseInt(h, 16);
+          return Math.round(v + (255 - v) * amount);
+        }).join(',') + ')';
+      }
+
+      function hexToRgba(hex, alpha) {
+        var m = String(hex || '').match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+        if (!m) return hex;
+        return 'rgba(' + parseInt(m[1], 16) + ',' + parseInt(m[2], 16) + ',' + parseInt(m[3], 16) + ',' + alpha + ')';
+      }
+
+      /** Category colours, adjusted for the dark theme (soft tint of the category colour + light text). */
       function getCategoryStyle(categoryLabel) {
+        var st = baseCategoryStyle(categoryLabel);
+        if (!isDarkTheme()) return st;
+        return {
+          icon: st.icon,
+          bg: hexToRgba(st.bar || st.text, 0.2),
+          text: lightenHex(st.bar || st.text, 0.55),
+          bar: st.bar
+        };
+      }
+
+      function baseCategoryStyle(categoryLabel) {
         if (CATEGORY_STYLES[categoryLabel]) {
           return CATEGORY_STYLES[categoryLabel];
         }
@@ -2730,7 +2762,7 @@
             '</div>' +
 
             (state.isDemo
-              ? '<button type="button" data-action="simulate-realistic-day" data-account-id="' + escapeHtml(acc.id) + '" class="btn-soft" style="width:100%;padding:10px;background:var(--ink);color:#ffffff;border-radius:13px;">' +
+              ? '<button type="button" data-action="simulate-realistic-day" data-account-id="' + escapeHtml(acc.id) + '" class="btn-soft" style="width:100%;padding:10px;background:var(--ink-block);color:#ffffff;border-radius:13px;">' +
                   'Simulate Realistic Day (4 Transactions on ' + escapeHtml(acc.name) + ')' +
                 '</button>'
               : '') +
@@ -3449,11 +3481,22 @@
                   '<div class="sec-title">Security</div>' +
                   '<div class="sec-sub">Data is encrypted with your passcode (AES-256)</div>' +
                 '</div>' +
-                '<button type="button" data-action="lock-now" class="btn-soft" style="background:var(--ink);color:#fff;">Lock Now</button>' +
+                '<button type="button" data-action="lock-now" class="btn-soft" style="background:var(--ink-block);color:#fff;">Lock Now</button>' +
               '</div>' +
-              '<div>' +
-                '<label class="field-label" for="set-autolock">Auto-lock</label>' +
-                '<select id="set-autolock">' + lockOpts + '</select>' +
+              '<div class="grid-2">' +
+                '<div>' +
+                  '<label class="field-label" for="set-autolock">Auto-lock</label>' +
+                  '<select id="set-autolock">' + lockOpts + '</select>' +
+                '</div>' +
+                '<div>' +
+                  '<label class="field-label" for="set-theme">Appearance</label>' +
+                  '<select id="set-theme">' +
+                    [['system', 'Match iPhone'], ['light', 'Light'], ['dark', 'Dark']].map(function (o) {
+                      var cur = window.JBTheme ? window.JBTheme.get() : 'system';
+                      return '<option value="' + o[0] + '"' + (cur === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>' +
               '</div>' +
               '<form id="change-pass-form" class="stack-sm" style="border-top:1px solid var(--border);padding-top:9px;">' +
                 '<div style="font-size:11.5px;font-weight:800;">Change passcode</div>' +
@@ -3790,6 +3833,14 @@
 
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) closeScanner();
+      });
+
+      // Redraw when the theme changes (category colours are computed per theme).
+      window.addEventListener('jb-theme-change', function () {
+        if (!state) return;
+        render();
+        var open = document.querySelector('.modal-overlay:not(.hidden)');
+        if (open && open.id === 'sim-tx-modal') renderSimTxModal();
       });
 
       // =========================================================================
@@ -5356,6 +5407,10 @@
             if (el.id === 'csv-usebal') ui.csv.useBalanceCol = el.checked;
             if (el.id === 'csv-addbal') ui.csv.addToBalance = el.checked;
             renderCsvImportModal();
+            return;
+          }
+          if (el.id === 'set-theme') {
+            if (window.JBTheme) window.JBTheme.set(el.value);
             return;
           }
           if (el.id === 'set-autolock') {

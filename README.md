@@ -13,6 +13,7 @@ The app never sends data anywhere, and its security policy blocks it from contac
 | `app.js` | The app |
 | `crypto.js` | Encryption (passcode → key, encrypt/decrypt) |
 | `csv.js` | Bank CSV reader (auto-detects columns, dates and number formats) |
+| `theme.js` | Light / Dark / Match iPhone appearance (applied before the page draws) |
 | `scan.js` | QR code / barcode scanner for Add Transaction (camera or photo) |
 | `vendor/` | `zxing.min.js`: open-source code reader (ZXing, Apache-2.0), runs offline on the phone |
 | `sw.js` | Service worker: makes the app open instantly and work offline |

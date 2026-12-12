@@ -22,6 +22,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
 
   <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
   <script src="crypto.js" defer></script>
   <script src="csv.js" defer></script>
   <script src="scan.js" defer></script>
@@ -156,6 +157,7 @@
         <div class="scan-top">Fit the QR code or barcode inside the frame. Hold 10–20 cm away.</div>
         <div class="scan-bottom">
           <div id="scan-status" class="scan-status">Starting camera…</div>
+          <div id="scan-diag" class="scan-diag"></div>
           <div class="scan-bottom-row">
             <button type="button" data-action="scan-photo-instead" class="scan-cancel scan-alt">&#128248; Take photo instead</button>
             <button type="button" data-action="scan-cancel" class="scan-cancel">Cancel</button>
