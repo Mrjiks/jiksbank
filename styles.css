@@ -1143,3 +1143,101 @@ body.locked .modal-overlay {
     height: auto !important;
   }
 }
+
+/* QR / barcode scanner */
+.scan-actions {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 8px;
+}
+.scan-btn {
+  padding: 11px 8px;
+  border-radius: 13px;
+  font-weight: 800;
+  background: #eff6ff;
+  color: var(--primary);
+}
+.scan-info {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 11px;
+  padding: 8px 10px;
+}
+.scan-info.warn {
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: #000;
+  overflow: hidden;
+}
+.scan-overlay.hidden {
+  display: none;
+}
+.scan-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-frame {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 72vw;
+  max-width: 320px;
+  height: 72vw;
+  max-height: 320px;
+  transform: translate(-50%, -50%);
+  border: 3px solid rgba(255, 255, 255, 0.92);
+  border-radius: 22px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+}
+.scan-top {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 22px);
+  left: 16px;
+  right: 16px;
+  text-align: center;
+  color: #fff;
+  font-weight: 800;
+  font-size: 14px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+.scan-bottom {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.scan-status {
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+}
+.scan-cancel {
+  min-width: 160px;
+  padding: 12px 20px;
+  border-radius: 999px;
+  border: 0;
+  background: #fff;
+  color: #0f172a;
+  font-weight: 800;
+  font-size: 15px;
+}
+body.locked .scan-overlay {
+  display: none;
+}

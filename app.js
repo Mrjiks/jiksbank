@@ -555,6 +555,9 @@
         simMerchant: 'Groceries • Whole Harvest',
         simAmount: '76.40',
         simNote: 'Weekly fresh groceries',
+        simDate: '',
+        simTime: '',
+        scanInfo: null,
         simNewCatLabel: '',
         simNewCatType: 'debit',
         simNewCatIcon: '🏷️',
@@ -2573,6 +2576,9 @@
       // 8. SIM SPEND / EVERYDAY TX SIMULATOR + DYNAMIC CATEGORY MANAGER
       // =========================================================================
       function openSimTxModal(accountId, presetOrCatId) {
+        ui.scanInfo = null;
+        ui.simDate = '';
+        ui.simTime = '';
         if (accountId && state.accounts.some(function (a) { return a.id === accountId; })) {
           ui.simAccountId = accountId;
         } else if (!state.accounts.some(function (a) { return a.id === ui.simAccountId; })) {
@@ -2681,6 +2687,12 @@
               '<button type="button" data-action="close-modal" class="btn-soft" style="border-radius:50%;width:32px;height:32px;">&times;</button>' +
             '</div>' +
 
+            '<div class="scan-actions">' +
+              '<button type="button" data-action="scan-start" class="btn-soft scan-btn">&#128247; Scan QR / barcode</button>' +
+              '<button type="button" data-action="scan-photo" class="btn-soft scan-btn">&#128444;&#65039; From photo</button>' +
+            '</div>' +
+            (ui.scanInfo ? '<div class="scan-info' + (ui.scanInfo.warn ? ' warn' : '') + '">' + escapeHtml(ui.scanInfo.text) + '</div>' : '') +
+
             '<div>' +
               '<label class="field-label">Target Account</label>' +
               '<select id="sim-acc-select">' + accOpts + '</select>' +
@@ -2731,6 +2743,10 @@
               '<div>' +
                 '<label class="field-label">Amount (' + escapeHtml(acc.currency) + ')</label>' +
                 '<input id="sim-amount" type="number" step="0.01" min="0.01" required value="' + escapeHtml(ui.simAmount) + '" placeholder="0.00" class="mono" style="font-size:16px;font-weight:800;" />' +
+              '</div>' +
+              '<div>' +
+                '<label class="field-label" for="sim-date">Date</label>' +
+                '<input id="sim-date" type="date" value="' + escapeHtml(ui.simDate || isoDay(todayTs())) + '" />' +
               '</div>' +
               '<div>' +
                 '<label class="field-label">Note (Optional)</label>' +
@@ -2790,7 +2806,7 @@
         ));
       }
 
-      function recordSimulatedTx(accountId, direction, category, merchant, amount, note, dateLabel) {
+      function recordSimulatedTx(accountId, direction, category, merchant, amount, note, dateLabel, dayTs, timeLabel) {
         var acc = state.accounts.find(function (a) { return a.id === accountId; }) || state.accounts[0];
         if (!acc) return { ok: false, error: 'Target account not found.' };
         if (acc.frozen) return { ok: false, error: acc.name + ' is frozen.' };
@@ -2808,8 +2824,8 @@
         acc.balance = parseFloat((acc.balance + delta).toFixed(2));
 
         var now = new Date();
-        var timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        var dateStr = dateLabel || now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+        var timeStr = timeLabel || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        var dateStr = dayTs ? formatDateLabel(dayTs) : (dateLabel || now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }));
 
         state.transactions.unshift({
           id: 'tx_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
@@ -2822,6 +2838,7 @@
           currency: acc.currency,
           date: dateStr,
           time: timeStr,
+          ts: dayTs || todayTs(),
           note: note || ''
         });
 
@@ -3562,6 +3579,132 @@
       }
 
       // =========================================================================
+      // 9b2. QR / BARCODE SCANNING (camera or photo, decoded on the device)
+      // =========================================================================
+      var scanStop = null;
+      var scanSession = 0;
+
+      function isoDay(ts) {
+        return new Date(ts).toISOString().slice(0, 10);
+      }
+
+      function parseIsoDay(v) {
+        var m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+      }
+
+      function setScanStatus(text) {
+        var st = document.getElementById('scan-status');
+        if (st) st.textContent = text;
+      }
+
+      function closeScanner() {
+        scanSession++;
+        if (scanStop) {
+          try { scanStop(); } catch (e) { /* already stopped */ }
+          scanStop = null;
+        }
+        var ov = document.getElementById('scan-overlay');
+        if (ov) ov.classList.add('hidden');
+      }
+
+      function openScanner() {
+        if (!window.JBScan) {
+          showToast('The scanner is not available.', 'error');
+          return;
+        }
+        var ov = document.getElementById('scan-overlay');
+        var video = document.getElementById('scan-video');
+        if (!ov || !video) return;
+        var session = ++scanSession;
+        ov.classList.remove('hidden');
+        setScanStatus('Starting camera…');
+        window.JBScan.startCamera(video, function (res) {
+          if (session !== scanSession) return;
+          scanStop = null;
+          closeScanner();
+          if (navigator.vibrate) navigator.vibrate(60);
+          applyScanResult(res);
+        }).then(function (stop) {
+          if (session !== scanSession) {
+            stop();
+            return;
+          }
+          scanStop = stop;
+          setScanStatus('Looking for a code… hold steady, fill the frame');
+        }).catch(function (err) {
+          if (session !== scanSession) return;
+          closeScanner();
+          showToast(err && err.message ? err.message : 'The camera could not be started.', 'error');
+        });
+      }
+
+      function scanFromPhoto(file) {
+        if (!window.JBScan) return;
+        showToast('Reading the picture…');
+        window.JBScan.decodeFile(file).then(function (res) {
+          if (!res) {
+            showToast('No QR code or barcode found. Try a sharper, closer picture.', 'error');
+            return;
+          }
+          applyScanResult(res);
+        }).catch(function (err) {
+          showToast(err && err.message ? err.message : 'Could not read the picture.', 'error');
+        });
+      }
+
+      function applyScanResult(res) {
+        if (!state) return;
+        var r = window.JBScan.interpret(res.text, res.format);
+        var acc = state.accounts.find(function (a) { return a.id === ui.simAccountId; }) || state.accounts[0];
+
+        ui.simDirection = r.direction === 'credit' ? 'credit' : 'debit';
+        ui.simMerchant = r.merchant || '';
+        ui.simAmount = isFinite(r.amount) && r.amount ? Math.abs(r.amount).toFixed(2) : '';
+        ui.simNote = r.note || '';
+        ui.simDate = r.ts ? isoDay(r.ts) : '';
+        ui.simTime = r.time || '';
+
+        var cat = autoCategory(r.merchant || '', r.note || '', ui.simDirection === 'debit' ? -1 : 1, '');
+        if (cat && cat !== 'General' && categoryExists(cat)) ui.simCategory = cat;
+        ensureValidSimCategorySelection(ui.simDirection);
+
+        var todo = [];
+        if (!ui.simAmount) todo.push('the amount');
+        if (!ui.simMerchant) todo.push('the shop or payee name');
+        var text = '\u2713 ' + r.label + ' read.';
+        if (todo.length) text += ' Please add ' + todo.join(' and ') + '.';
+        else text += ' Check the details, then record it.';
+        var warn = todo.indexOf('the amount') >= 0;
+        if (r.currency && acc && r.currency !== acc.currency) {
+          text += ' Note: the code is in ' + r.currency + ' but this account uses ' + acc.currency + '.';
+          warn = true;
+        }
+        ui.scanInfo = { text: text, warn: warn };
+
+        var modal = document.getElementById('sim-tx-modal');
+        if (!modal || modal.classList.contains('hidden')) {
+          var keep = ui.scanInfo;
+          var keepDate = ui.simDate;
+          var keepTime = ui.simTime;
+          openSimTxModal(null, null);
+          ui.scanInfo = keep;
+          ui.simDate = keepDate;
+          ui.simTime = keepTime;
+        }
+        renderSimTxModal();
+        var focusId = !ui.simMerchant ? 'sim-merchant' : (!ui.simAmount ? 'sim-amount' : null);
+        if (focusId) {
+          var f = document.getElementById(focusId);
+          if (f) f.focus();
+        }
+      }
+
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) closeScanner();
+      });
+
+      // =========================================================================
       // 9c. BANK CSV IMPORT
       // =========================================================================
       var CSV_FIELD_KEYS = ['date', 'amount', 'debit', 'credit', 'desc', 'desc2', 'descCredit', 'balance', 'currency', 'category'];
@@ -4064,6 +4207,7 @@
       }
 
       function lockApp() {
+        closeScanner();
         if (!state) return;
         flushSave();
         state = null;
@@ -4472,6 +4616,20 @@
 
             case 'open-csv-import':
               openCsvImport(el.dataset.id || null);
+              break;
+
+            case 'scan-start':
+              openScanner();
+              break;
+
+            case 'scan-photo': {
+              var scanInp = document.getElementById('scan-file-input');
+              if (scanInp) scanInp.click();
+              break;
+            }
+
+            case 'scan-cancel':
+              closeScanner();
               break;
 
             case 'csv-pick-file': {
@@ -5012,6 +5170,8 @@
             ui.simAmount = el.value;
           } else if (el.id === 'sim-note') {
             ui.simNote = el.value;
+          } else if (el.id === 'sim-date') {
+            ui.simDate = el.value;
           } else if (el.id === 'new-cat-label') {
             ui.simNewCatLabel = el.value;
           } else if (el.id === 'new-cat-icon') {
@@ -5049,6 +5209,12 @@
           var el = e.target;
           if (!el || !state || el.closest('#lock-screen')) return;
 
+          if (el.id === 'scan-file-input') {
+            var scanFile = el.files && el.files[0];
+            el.value = '';
+            if (scanFile) scanFromPhoto(scanFile);
+            return;
+          }
           if (el.id === 'csv-file-input') {
             var csvFile = el.files && el.files[0];
             if (csvFile) handleCsvFile(csvFile);
@@ -5300,8 +5466,11 @@
             var merch = document.getElementById('sim-merchant').value.trim();
             var amt = parseFloat(document.getElementById('sim-amount').value);
             var note = document.getElementById('sim-note').value.trim();
+            var dateEl = document.getElementById('sim-date');
+            var dayTs = dateEl ? parseIsoDay(dateEl.value) : null;
+            var timeLabel = dayTs && dayTs !== todayTs() ? (ui.simTime || '') : '';
 
-            var res = recordSimulatedTx(accId, dir, cat, merch, amt, note, null);
+            var res = recordSimulatedTx(accId, dir, cat, merch, amt, note, null, dayTs, timeLabel || (dayTs && dayTs !== todayTs() ? '—' : ''));
             if (!res.ok) {
               showToast(res.error, 'error');
               return;
@@ -5311,6 +5480,10 @@
             ui.simMerchant = merch;
             ui.simAmount = amt.toFixed(2);
             ui.simNote = note;
+            ui.simDate = '';
+            ui.simTime = '';
+            ui.scanInfo = null;
+            sortTransactions();
 
             saveState();
             closeAllModals();

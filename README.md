@@ -13,6 +13,8 @@ The app never sends data anywhere, and its security policy blocks it from contac
 | `app.js` | The app |
 | `crypto.js` | Encryption (passcode → key, encrypt/decrypt) |
 | `csv.js` | Bank CSV reader (auto-detects columns, dates and number formats) |
+| `scan.js` | QR code / barcode scanner for Add Transaction (camera or photo) |
+| `vendor/` | `zxing.min.js`: open-source code reader (ZXing, Apache-2.0), runs offline on the phone |
 | `sw.js` | Service worker: makes the app open instantly and work offline |
 | `manifest.webmanifest` | App name, icon and colours for installing |
 | `icons/` | Home-screen icons |
@@ -50,7 +52,17 @@ You only need a free GitHub account. No command line is required.
 4. Tap **Import**. Re-importing an overlapping period skips transactions that are already in the app.
 5. If you correct a transaction's category, tick *Always use this for …* and future imports learn it.
 
-## 4. Keep your data safe
+## 4. Scan invoices and receipts
+
+In **Add Tx**, tap **Scan QR / barcode** (camera) or **From photo** (a picture or screenshot).
+
+- **GiroCode** (the QR on German/EU invoices): fills in payee, amount and reference.
+- **Receipt QR** (on most German shop receipts): fills in the total, date and time. Add the shop name.
+- **Register barcodes** and other codes: the code is put in the note. Enter the amount yourself, since these codes don't contain it.
+
+Check the details and tap Record. The camera picture is read on the phone and never saved.
+
+## 5. Keep your data safe
 
 - **Back up regularly:** Settings → **Export Encrypted Backup** → *Save to Files* (or iCloud Drive).
   Backups are encrypted with the passcode you had when you made them.
@@ -59,7 +71,7 @@ You only need a free GitHub account. No command line is required.
 - The app locks itself after you leave it (1 minute by default; change this in Settings) and after 5 minutes idle.
 - Only the **last 4 digits** of cards are stored. Never enter full card numbers, CVVs or online-banking logins.
 
-## 5. Publishing an update
+## 6. Publishing an update
 
 1. Change the files.
 2. In `sw.js`, raise `CACHE_VERSION` (e.g. `jiksbank-v13.0.0` → `jiksbank-v13.0.1`). Without this, phones keep the old version.
