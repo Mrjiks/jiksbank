@@ -5,6 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
+      var APP_BUILD = '13.3.2'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -3531,6 +3532,7 @@
                 (state.isDemo ? 'Clear Demo Data &amp; Track My Real Accounts' : 'Clear All Data &amp; Start Fresh (keep passcode)') +
               '</button>' +
               '<button type="button" data-action="erase-device" class="btn-soft" style="width:100%;padding:11px;background:#fef2f2;color:var(--danger);border:1px solid #fecaca;">Erase Everything on This Device</button>' +
+              '<div style="text-align:center;font-size:11px;color:var(--muted);">JiksBank version ' + APP_BUILD + '</div>' +
               '<div style="font-size:10.5px;color:var(--muted);text-align:center;">JiksBank v' + APP_VERSION + ' &bull; Your data never leaves this device</div>' +
             '</div>' +
           '</div>'
@@ -3645,7 +3647,16 @@
           closeScanner();
           if (navigator.vibrate) navigator.vibrate(60);
           applyScanResult(res);
-        }, null, document.getElementById('scan-frame')).then(function (stop) {
+        }, null, document.getElementById('scan-frame'), function (info) {
+          if (session !== scanSession) return;
+          var diag = document.getElementById('scan-diag');
+          if (!diag) return;
+          var picture = !info.width ? 'no picture yet'
+            : (info.brightness >= 0 && info.brightness < 12 ? 'picture is BLACK' : 'picture OK');
+          diag.textContent = 'v' + APP_BUILD + ' • camera ' + info.width + '×' + info.height + ' • ' +
+            picture + (info.brightness >= 0 ? ' (' + info.brightness + ')' : '') + ' • ' + info.checks + ' checks in ' +
+            info.seconds + 's' + (info.error ? ' • error: ' + info.error : '');
+        }).then(function (stop) {
           if (session !== scanSession) {
             stop();
             return;
@@ -3746,6 +3757,9 @@
         if (todo.length) text += ' Please add ' + todo.join(' and ') + '.';
         else text += ' Check the details, then record it.';
         var warn = todo.indexOf('the amount') >= 0;
+        if (r.kind === 'barcode' && todo.length) {
+          text += ' (Receipt barcodes only hold the receipt number and date. Tip: "Paste receipt text" fills in the shop and total too.)';
+        }
         if (r.unsure && ui.simAmount) {
           text += ' The total was a best guess, so please check it.';
           warn = true;

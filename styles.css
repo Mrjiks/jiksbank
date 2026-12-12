@@ -1292,3 +1292,32 @@ body.locked .scan-overlay {
   min-height: 96px;
   font-family: inherit;
 }
+
+.scan-diag {
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-family: ui-monospace, Menlo, monospace;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 8px;
+  padding: 4px 8px;
+  max-width: 100%;
+}
+.scan-diag:empty {
+  display: none;
+}
+
+/* iOS draws date inputs wider than their box; keep them inside the form */
+input[type="date"] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  text-align: left;
+}
+input[type="date"]::-webkit-date-and-time-value {
+  text-align: left;
+}

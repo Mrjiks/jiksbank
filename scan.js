@@ -164,6 +164,14 @@
 
     if (ONE_D.test(format || '')) {
       var isProduct = /^(EAN_13|EAN_8|UPC_A|UPC_E)$/.test(format);
+      // Many register barcodes end with the purchase date as DDMMYY (e.g. Lidl: ...121226 = 12.12.26).
+      // Use it only if it is a real date within the last two years.
+      if (!isProduct && !ts && /^\d{12,}$/.test(trimmed)) {
+        var tail = trimmed.slice(-6);
+        var cand = utcDay(2000 + Number(tail.slice(4, 6)), Number(tail.slice(2, 4)), Number(tail.slice(0, 2)));
+        var now = Date.now();
+        if (cand && cand <= now + 86400000 && cand >= now - 730 * 86400000) ts = cand;
+      }
       return {
         kind: 'barcode',
         label: isProduct ? 'Product barcode' : 'Receipt barcode',
@@ -503,7 +511,7 @@
     return c;
   }
 
-  function startCamera(video, onFound, onError, frameEl) {
+  function startCamera(video, onFound, onError, frameEl, onProgress) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return Promise.reject(new Error('Camera is not available here. Use "From photo" instead.'));
     }
@@ -540,11 +548,57 @@
           } catch (e) { /* not supported */ }
 
           var frame = 0;
+          var lastError = '';
+          var brightness = -1;
+          var startedAt = Date.now();
+          function report() {
+            if (!onProgress) return;
+            onProgress({
+              checks: frame,
+              width: video.videoWidth || 0,
+              height: video.videoHeight || 0,
+              brightness: brightness,
+              seconds: Math.round((Date.now() - startedAt) / 1000),
+              error: lastError
+            });
+          }
+          function measureBrightness() {
+            try {
+              var t = document.createElement('canvas');
+              t.width = 32;
+              t.height = 32;
+              var tc = t.getContext('2d', { willReadFrequently: true });
+              tc.drawImage(video, 0, 0, 32, 32);
+              var d = tc.getImageData(0, 0, 32, 32).data;
+              var sum = 0;
+              for (var i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+              brightness = Math.round(sum / (d.length / 4) / 3);
+            } catch (e) {
+              lastError = 'picture: ' + (e && e.message ? e.message : e);
+            }
+          }
           function tick() {
             if (stopped) return;
-            if (!busy && video.videoWidth) {
+            try {
+              tickInner();
+            } catch (e) {
+              busy = false;
+              lastError = (e && e.message) ? e.message : String(e);
+            }
+            if (frame % 10 === 0) report();
+            if (!stopped) timer = setTimeout(tick, 60);
+          }
+          function tickInner() {
+            if (!video.videoWidth) {
+              // No picture yet: nudge playback (iOS sometimes pauses the preview) and report.
+              if (video.paused) video.play().catch(function () {});
+              report();
+              return;
+            }
+            if (!busy) {
               busy = true;
               frame++;
+              if (frame % 15 === 1) measureBrightness();
               var vw = video.videoWidth;
               var vh = video.videoHeight;
               var crop = frameCrop(video, frameEl, vw, vh);
@@ -561,10 +615,8 @@
               if (res && res.text) {
                 stop();
                 onFound(res);
-                return;
               }
             }
-            timer = setTimeout(tick, 60);
           }
           tick();
           return stop;
