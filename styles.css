@@ -1241,3 +1241,34 @@ body.locked .modal-overlay {
 body.locked .scan-overlay {
   display: none;
 }
+
+/* Paste receipt text */
+.scan-wide {
+  grid-column: 1 / -1;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.receipt-help {
+  margin-top: -6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.receipt-help-link {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  color: var(--primary);
+  font-weight: 700;
+  font-size: 11.5px;
+  text-decoration: underline;
+}
+.receipt-help ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+.receipt-box textarea {
+  width: 100%;
+  min-height: 96px;
+  font-family: inherit;
+}

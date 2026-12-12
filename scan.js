@@ -41,6 +41,12 @@
     }
     m = text.match(/\b(\d{4})-(\d{2})-(\d{2})/);
     if (m) return utcDay(Number(m[1]), Number(m[2]), Number(m[3]));
+    m = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/);
+    if (m) {
+      var yy = Number(m[3]);
+      if (yy < 100) yy += 2000;
+      return utcDay(yy, Number(m[2]), Number(m[1]));
+    }
     return null;
   }
 
@@ -186,6 +192,182 @@
       ts: ts,
       note: isUrl ? 'E-receipt link: ' + host : trimmed.replace(/\s+/g, ' ').slice(0, 120),
       sparse: !isFinite(amount)
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Receipt text (copied from a photo with iPhone Live Text)
+  // ---------------------------------------------------------------------------
+  var CHAINS = ['REWE', 'EDEKA', 'E center', 'Marktkauf', 'LIDL', 'ALDI SÜD', 'ALDI SUED', 'ALDI Nord', 'ALDI', 'NETTO',
+    'PENNY', 'KAUFLAND', 'NORMA', 'Globus', 'real', 'tegut', 'famila', 'combi', 'nahkauf', 'Denns', 'Alnatura',
+    'BioCompany', 'dm-drogerie markt', 'dm drogerie', 'ROSSMANN', 'MÜLLER', 'Budni', 'IKEA', 'OBI', 'Bauhaus',
+    'Hornbach', 'toom', 'Hagebau', 'MediaMarkt', 'Media Markt', 'Saturn', 'Decathlon', 'H&M', 'Primark', 'C&A',
+    'TK Maxx', 'Deichmann', 'Thalia', 'Tchibo', 'Action', 'Woolworth', 'TEDi', 'KiK', 'NKD', 'Apotheke', 'Aral',
+    'Shell', 'ESSO', 'JET', 'TotalEnergies', 'Agip', 'Star Tankstelle', 'HEM', 'OMV', 'Deutsche Bahn', 'DB Fernverkehr',
+    'BVG', 'MVG', 'HVV', 'Starbucks', "McDonald's", 'McDonalds', 'Burger King', 'KFC', 'Subway', 'Vapiano',
+    'Nordsee', 'Backwerk', 'Kamps', 'Ditsch', 'Bäckerei', 'Baeckerei', 'Fressnapf', 'Rewe To Go', 'Mix Markt'];
+
+  var SKIP_LINE = /(str(\.|aße|asse)|weg\b|platz\b|allee\b|\b\d{5}\b|tel\.?|telefon|fax|www\.|\.de\b|\.com\b|ust|steuer|st\.?-?nr|uid|kasse|bon\b|beleg|filiale|markt\s*nr|datum|uhrzeit|danke|willkommen|betrag|summe|gesamt|total|\beur\b|kartenzahlung|girocard|terminal|händler|haendler|kundenbeleg|zahlung|^\W*$|^\d)/i;
+
+  function moneyIn(line) {
+    var out = [];
+    var re = /(-?\d{1,5}(?:[.\s]\d{3})*[.,]\d{2})(?!\d)/g;
+    var m;
+    while ((m = re.exec(line))) out.push(num(m[1].replace(/\s/g, '')));
+    return out.filter(function (n) { return isFinite(n); });
+  }
+
+  /** Finds shop, total, date, time and payment method in receipt text. Live Text often lists the
+   *  left column (labels) and the right column (prices) separately, so several strategies are tried. */
+  function parseReceiptText(text) {
+    var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
+      .map(function (l) { return l.replace(/\s+/g, ' ').trim(); })
+      .filter(Boolean);
+    var all = lines.join('\n');
+
+    // --- shop name
+    var merchant = '';
+    var lower = all.toLowerCase();
+    var bestPos = Infinity;
+    // Names that are also ordinary receipt words ("Netto" in the VAT table, "Total", "real") only
+    // count near the top of the receipt, where the shop's name is printed.
+    var AMBIGUOUS = /^(netto|real|combi|action|jet|hem|total|totalenergies|shell|norma|globus|famila|omv|star tankstelle)$/i;
+    var top = lines.slice(0, 6).join('\n').toLowerCase();
+    CHAINS.forEach(function (c) {
+      var re = new RegExp('(^|[^a-zäöüß])' + c.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^a-zäöüß])');
+      if (!(c.length > 3 || /^[A-ZÄÖÜ&]+$/.test(c))) return;
+      var mt = top.match(re);
+      var m = mt || (AMBIGUOUS.test(c) ? null : lower.match(re));
+      if (!m) return;
+      var pos = mt ? m.index : 100000 + m.index; // a match in the header beats one further down
+      if (pos < bestPos) {
+        bestPos = pos;
+        merchant = c;
+      }
+    });
+    if (/^(Bäckerei|Baeckerei|Apotheke)$/.test(merchant)) {
+      var gl = lines.find(function (l) { return l.toLowerCase().indexOf(merchant.toLowerCase()) >= 0; }) || merchant;
+      merchant = gl.replace(/-?\d{1,5}[.,]\d{2}.*$/, '').trim().slice(0, 40) || merchant;
+    } else if (merchant && merchant.length > 3 && merchant.indexOf(' ') < 0 && merchant === merchant.toUpperCase()) {
+      merchant = merchant.charAt(0) + merchant.slice(1).toLowerCase();
+    }
+    if (!merchant) {
+      for (var i = 0; i < Math.min(lines.length, 6); i++) {
+        var l = lines[i];
+        if (/\b\d{5}\b/.test(l) || /^(eur|€)$/i.test(l)) break; // past the address: products follow
+        if (l.length >= 3 && l.length <= 40 && /[a-zäöü]{2,}/i.test(l) && !SKIP_LINE.test(l) && !moneyIn(l).length) {
+          merchant = l.replace(/[*#=_]+/g, ' ').replace(/\s+/g, ' ').trim();
+          break;
+        }
+      }
+    }
+
+    // --- total
+    var TOTAL_KW = /(zu zahlen|gesamtbetrag|endbetrag|summe|gesamt|total|zahlbetrag|betrag\b)/i;
+    var NOT_TOTAL = /(zwischensumme|netto|mwst|ust|steuer|rückgeld|rueckgeld|zurück|zurueck|gegeben|geg\.|wechselgeld|rabatt|pfand|bonus|punkte|payback|stk|x\s*\d)/i;
+    var amount = NaN;
+    var how = '';
+    for (var a = 0; a < lines.length && !isFinite(amount); a++) {
+      if (TOTAL_KW.test(lines[a]) && !NOT_TOTAL.test(lines[a])) {
+        var here = moneyIn(lines[a]);
+        if (here.length) {
+          amount = here[here.length - 1];
+          how = 'line';
+        } else if (lines[a + 1] && moneyIn(lines[a + 1]).length && !/[a-zäöü]{4,}/i.test(lines[a + 1])) {
+          amount = moneyIn(lines[a + 1])[0];
+          how = 'next';
+        }
+      }
+    }
+    // Live Text sometimes lists all labels, then all prices. Line the two lists up from the end.
+    var PRICE_ONLY = /^-?\d{1,5}(?:\.\d{3})*[.,]\d{2}\s*(?:€|EUR|[A-D]|\*)?$/i;
+    var firstPrice = -1;
+    for (var p = 0; p < lines.length; p++) {
+      if (PRICE_ONLY.test(lines[p])) { firstPrice = p; break; }
+    }
+    if (!isFinite(amount) && firstPrice > 0) {
+      var prices = [];
+      for (var q = firstPrice; q < lines.length && PRICE_ONLY.test(lines[q]); q++) prices.push(moneyIn(lines[q])[0]);
+      var labels = [];
+      for (var r = firstPrice - 1; r >= 0 && !moneyIn(lines[r]).length; r--) labels.unshift(lines[r]);
+      for (var k = labels.length - 1; k >= 0; k--) {
+        if (TOTAL_KW.test(labels[k]) && !NOT_TOTAL.test(labels[k])) {
+          var idx = prices.length - 1 - (labels.length - 1 - k);
+          if (idx >= 0) {
+            amount = prices[idx];
+            how = 'columns';
+          }
+          break;
+        }
+      }
+    }
+    // A price that equals the sum of all prices before it is almost certainly the total.
+    if (!isFinite(amount)) {
+      var seq = [];
+      lines.forEach(function (l) {
+        if (NOT_TOTAL.test(l) && !PRICE_ONLY.test(l)) return;
+        moneyIn(l).forEach(function (n) { seq.push(n); });
+      });
+      var run = 0;
+      for (var t = 0; t < seq.length; t++) {
+        if (t >= 2 && seq[t] > 0 && Math.abs(run - seq[t]) < 0.005) {
+          amount = seq[t];
+          how = 'sum';
+          break;
+        }
+        run += seq[t];
+      }
+    }
+    // Card slips repeat the paid amount: "Betrag EUR 23,45" / "EUR 23,45".
+    if (!isFinite(amount)) {
+      var eur = all.match(/(?:EUR|€)\s*(-?\d{1,5}(?:\.\d{3})*,\d{2})/i);
+      if (eur) {
+        amount = num(eur[1]);
+        how = 'eur';
+      }
+    }
+    // Last resort: the largest price that is not on a change/cash-given/tax line.
+    if (!isFinite(amount)) {
+      var cands = [];
+      lines.forEach(function (l) {
+        if (NOT_TOTAL.test(l) || /\b(bar|cash)\b/i.test(l)) return;
+        moneyIn(l).forEach(function (n) { if (n > 0) cands.push(n); });
+      });
+      if (cands.length) {
+        amount = Math.max.apply(null, cands);
+        how = 'largest';
+      }
+    }
+
+    // --- date & time
+    var ts = findDate(all);
+    // Prefer a time printed next to a date; ignore machine timestamps such as "2026-12-12T14:09:26Z"
+    // (they are in UTC and their digits would otherwise be misread).
+    var tm = null;
+    var dt = all.match(/\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}\s+(?:um\s+)?([01]?\d|2[0-3]):([0-5]\d)/);
+    if (dt) {
+      tm = [dt[0], dt[1], dt[2]];
+    } else {
+      var plain = all.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g, ' ');
+      tm = plain.match(/(?:^|[^\d:])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?![\d])/);
+    }
+
+    // --- payment
+    var pay = '';
+    if (/(girocard|ec[- ]?karte|\bkarte\b|kartenzahlung|visa|mastercard|maestro|amex|kontaktlos|apple pay|google pay|debit)/i.test(all)) pay = 'Paid by card';
+    else if (/\b(bar|barzahlung|cash)\b/i.test(all)) pay = 'Paid cash';
+
+    return {
+      kind: 'receipt-text',
+      label: 'Receipt text',
+      merchant: merchant,
+      amount: isFinite(amount) ? Math.abs(amount) : NaN,
+      direction: isFinite(amount) && amount < 0 ? 'credit' : 'debit',
+      currency: /€|EUR/i.test(all) ? 'EUR' : '',
+      ts: ts,
+      time: tm ? ('0' + tm[1]).slice(-2) + ':' + tm[2] : '',
+      note: pay,
+      unsure: how === 'largest'
     };
   }
 
@@ -349,7 +531,7 @@
     });
   }
 
-  var api = { interpret: interpret, decodeFile: decodeFile, startCamera: startCamera, loadLib: loadLib };
+  var api = { interpret: interpret, parseReceiptText: parseReceiptText, decodeFile: decodeFile, startCamera: startCamera, loadLib: loadLib };
   root.JBScan = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

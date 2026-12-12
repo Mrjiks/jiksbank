@@ -58,6 +58,7 @@ In **Add Tx**, tap **Scan QR / barcode** (camera) or **From photo** (a picture o
 
 - **GiroCode** (the QR on German/EU invoices): fills in payee, amount and reference.
 - **Receipt QR** (on most German shop receipts): fills in the total, date and time. Add the shop name.
+- **Paste receipt text** (best for normal shop receipts): photograph the receipt, open it in Photos, touch and hold the text → **Select All** → **Copy**, then tap **Paste receipt text**. It fills in the shop, total, date and payment type.
 - **Register barcodes** and other codes: the code is put in the note. Enter the amount yourself, since these codes don't contain it.
 
 Check the details and tap Record. The camera picture is read on the phone and never saved.

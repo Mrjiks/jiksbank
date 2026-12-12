@@ -2577,6 +2577,8 @@
       // =========================================================================
       function openSimTxModal(accountId, presetOrCatId) {
         ui.scanInfo = null;
+        ui.receiptBoxOpen = false;
+        ui.receiptDraft = '';
         ui.simDate = '';
         ui.simTime = '';
         if (accountId && state.accounts.some(function (a) { return a.id === accountId; })) {
@@ -2690,7 +2692,25 @@
             '<div class="scan-actions">' +
               '<button type="button" data-action="scan-start" class="btn-soft scan-btn">&#128247; Scan QR / barcode</button>' +
               '<button type="button" data-action="scan-photo" class="btn-soft scan-btn">&#128444;&#65039; From photo</button>' +
+              '<button type="button" data-action="receipt-paste" class="btn-soft scan-btn scan-wide">&#128203; Paste receipt text</button>' +
             '</div>' +
+            '<div class="receipt-help">' +
+              '<button type="button" data-action="receipt-help" class="receipt-help-link">' + (ui.receiptHelp ? 'Hide' : 'How do I copy text from a receipt?') + '</button>' +
+              (ui.receiptHelp
+                ? '<ol>' +
+                    '<li>Take a photo of the receipt (flat, good light).</li>' +
+                    '<li>Open it in <b>Photos</b>, touch and hold on the text, then tap <b>Select All</b> &rarr; <b>Copy</b>. (Or tap the Live Text icon in the corner first.)</li>' +
+                    '<li>Come back here and tap <b>Paste receipt text</b>. If iPhone shows a <b>Paste</b> bubble, tap it.</li>' +
+                  '</ol>'
+                : '') +
+            '</div>' +
+            (ui.receiptBoxOpen
+              ? '<div class="stack-sm receipt-box">' +
+                  '<label class="field-label" for="receipt-text">Receipt text</label>' +
+                  '<textarea id="receipt-text" rows="5" placeholder="Paste the text you copied from the receipt photo here">' + escapeHtml(ui.receiptDraft || '') + '</textarea>' +
+                  '<button type="button" data-action="receipt-read" class="btn-primary">Read text</button>' +
+                '</div>'
+              : '') +
             (ui.scanInfo ? '<div class="scan-info' + (ui.scanInfo.warn ? ' warn' : '') + '">' + escapeHtml(ui.scanInfo.text) + '</div>' : '') +
 
             '<div>' +
@@ -3655,7 +3675,52 @@
 
       function applyScanResult(res) {
         if (!state) return;
-        var r = window.JBScan.interpret(res.text, res.format);
+        applyParsedDetails(window.JBScan.interpret(res.text, res.format));
+      }
+
+      function applyReceiptText(text) {
+        if (!state) return;
+        var clean = String(text || '').trim();
+        if (!clean) {
+          showToast('Nothing to read. Copy the receipt text first.', 'error');
+          return;
+        }
+        var r = window.JBScan.parseReceiptText(clean);
+        if (!r.merchant && !isFinite(r.amount) && !r.ts) {
+          ui.receiptBoxOpen = true;
+          ui.receiptDraft = clean;
+          renderSimTxModal();
+          showToast('No shop, total or date found in that text. Is it the receipt text?', 'error');
+          return;
+        }
+        ui.receiptBoxOpen = false;
+        ui.receiptDraft = '';
+        applyParsedDetails(r);
+      }
+
+      function pasteReceiptText() {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then(function (t) {
+            if (t && t.trim()) {
+              applyReceiptText(t);
+            } else {
+              ui.receiptBoxOpen = true;
+              renderSimTxModal();
+              showToast('The clipboard is empty. Copy the text from the receipt photo first.', 'error');
+            }
+          }).catch(function () {
+            ui.receiptBoxOpen = true;
+            renderSimTxModal();
+            var box = document.getElementById('receipt-text');
+            if (box) box.focus();
+          });
+        } else {
+          ui.receiptBoxOpen = true;
+          renderSimTxModal();
+        }
+      }
+
+      function applyParsedDetails(r) {
         var acc = state.accounts.find(function (a) { return a.id === ui.simAccountId; }) || state.accounts[0];
 
         ui.simDirection = r.direction === 'credit' ? 'credit' : 'debit';
@@ -3676,6 +3741,10 @@
         if (todo.length) text += ' Please add ' + todo.join(' and ') + '.';
         else text += ' Check the details, then record it.';
         var warn = todo.indexOf('the amount') >= 0;
+        if (r.unsure && ui.simAmount) {
+          text += ' The total was a best guess, so please check it.';
+          warn = true;
+        }
         if (r.currency && acc && r.currency !== acc.currency) {
           text += ' Note: the code is in ' + r.currency + ' but this account uses ' + acc.currency + '.';
           warn = true;
@@ -4632,6 +4701,21 @@
               closeScanner();
               break;
 
+            case 'receipt-paste':
+              pasteReceiptText();
+              break;
+
+            case 'receipt-read': {
+              var rt = document.getElementById('receipt-text');
+              applyReceiptText(rt ? rt.value : '');
+              break;
+            }
+
+            case 'receipt-help':
+              ui.receiptHelp = !ui.receiptHelp;
+              renderSimTxModal();
+              break;
+
             case 'csv-pick-file': {
               var csvInp = document.getElementById('csv-file-input');
               if (csvInp) csvInp.click();
@@ -5172,6 +5256,8 @@
             ui.simNote = el.value;
           } else if (el.id === 'sim-date') {
             ui.simDate = el.value;
+          } else if (el.id === 'receipt-text') {
+            ui.receiptDraft = el.value;
           } else if (el.id === 'new-cat-label') {
             ui.simNewCatLabel = el.value;
           } else if (el.id === 'new-cat-icon') {
