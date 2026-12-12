@@ -414,18 +414,64 @@
     return reader;
   }
 
+  /** Grey-scale pixels straight from our work canvas. Unlike ZXing's canvas source, this never
+   *  creates extra (full-size) canvases, which matters for iPhone's canvas memory limit. */
+  var grayBuf = null;
+  function luminanceFrom(Z, canvas) {
+    var w = canvas.width;
+    var h = canvas.height;
+    var data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    if (!grayBuf || grayBuf.length !== w * h) grayBuf = new Uint8ClampedArray(w * h);
+    for (var i = 0, j = 0; i < grayBuf.length; i++, j += 4) {
+      grayBuf[i] = (data[j] * 306 + data[j + 1] * 601 + data[j + 2] * 117) >> 10;
+    }
+    return new Z.RGBLuminanceSource(grayBuf, w, h);
+  }
+
+  var lastDecodeError = '';
   function decodeCanvas(Z, canvas, globalBinarizer, quick) {
     var r = getReader(Z, quick);
     try {
-      var lum = new Z.HTMLCanvasElementLuminanceSource(canvas);
+      var lum = luminanceFrom(Z, canvas);
       var bin = globalBinarizer && Z.GlobalHistogramBinarizer ? new Z.GlobalHistogramBinarizer(lum) : new Z.HybridBinarizer(lum);
       var bitmap = new Z.BinaryBitmap(bin);
       var res = r.decodeWithState(bitmap);
       return { text: res.getText(), format: Z.BarcodeFormat[res.getBarcodeFormat()] || '' };
     } catch (e) {
+      // "Not found" style errors just mean no code in this picture; anything else is a real problem.
+      var kind = (e && typeof e.getKind === 'function') ? e.getKind() : '';
+      var expected = (Z.NotFoundException && e instanceof Z.NotFoundException) ||
+        (Z.FormatException && e instanceof Z.FormatException) ||
+        (Z.ChecksumException && e instanceof Z.ChecksumException) ||
+        /NotFound|Format|Checksum/.test(kind);
+      if (!expected) lastDecodeError = (e && e.message) || kind || String(e);
       return null; // nothing found in this frame
     } finally {
       try { r.reset(); } catch (e2) { /* ignore */ }
+    }
+  }
+
+  // iPhone Safari caps the total memory of drawing surfaces and frees it slowly. Creating a new
+  // canvas for every camera frame exhausts it, after which drawing silently fails. So one work
+  // canvas is reused for all decoding and shrunk to nothing when scanning ends.
+  var workCanvas = null;
+  var workCtx = null;
+  function getWork(width, height) {
+    if (!workCanvas) {
+      workCanvas = document.createElement('canvas');
+      workCtx = null;
+    }
+    workCanvas.width = width;   // resizing also clears it and resets rotation
+    workCanvas.height = height;
+    if (!workCtx) workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+    if (!workCtx) throw new Error('The phone refused to draw the picture (memory).');
+    workCtx.setTransform(1, 0, 0, 1, 0, 0);
+    return workCtx;
+  }
+  function releaseWork() {
+    if (workCanvas) {
+      workCanvas.width = 0;
+      workCanvas.height = 0;
     }
   }
 
@@ -433,16 +479,13 @@
     var scale = Math.min(1, maxSide / Math.max(w, h));
     var cw = Math.round(w * scale);
     var ch = Math.round(h * scale);
-    var c = document.createElement('canvas');
-    c.width = rotate ? ch : cw;
-    c.height = rotate ? cw : ch;
-    var ctx = c.getContext('2d', { willReadFrequently: true });
+    var ctx = getWork(rotate ? ch : cw, rotate ? cw : ch);
     if (rotate) {
       ctx.translate(ch, 0);
       ctx.rotate(Math.PI / 2);
     }
     ctx.drawImage(source, 0, 0, cw, ch);
-    return c;
+    return workCanvas;
   }
 
   /** Decodes a photo/screenshot file. Resolves {text, format} or null. */
@@ -456,6 +499,8 @@
           var w = img.naturalWidth;
           var h = img.naturalHeight;
           var found = null;
+          var problem = '';
+          lastDecodeError = '';
           try {
             var attempts = [[1600, false, false], [2400, false, false], [1600, true, false], [1600, false, true]];
             for (var i = 0; i < attempts.length && !found; i++) {
@@ -482,11 +527,15 @@
             }
           } catch (e) {
             found = null;
+            problem = (e && e.message) || String(e);
           }
           URL.revokeObjectURL(url);
+          releaseWork();
           if (!found) {
+            problem = problem || lastDecodeError;
             var err = new Error('No QR code or barcode found in this ' + w + '×' + h + ' picture. ' +
-              'Take it closer so the code fills about half the width, in good light and without glare.');
+              'Take it closer so the code fills about half the width, in good light and without glare.' +
+              (problem ? ' [Details: ' + problem + ']' : ''));
             err.notFound = true;
             reject(err);
             return;
@@ -529,16 +578,13 @@
     var scale = Math.min(1, maxSide / Math.max(crop.w, crop.h));
     var cw = Math.round(crop.w * scale);
     var ch = Math.round(crop.h * scale);
-    var c = document.createElement('canvas');
-    c.width = rotate ? ch : cw;
-    c.height = rotate ? cw : ch;
-    var ctx = c.getContext('2d', { willReadFrequently: true });
+    var ctx = getWork(rotate ? ch : cw, rotate ? cw : ch);
     if (rotate) {
       ctx.translate(ch, 0);
       ctx.rotate(Math.PI / 2);
     }
     ctx.drawImage(video, crop.x, crop.y, crop.w, crop.h, 0, 0, cw, ch);
-    return c;
+    return workCanvas;
   }
 
   function startCamera(video, onFound, onError, frameEl, onProgress) {
@@ -555,6 +601,7 @@
       if (timer) clearTimeout(timer);
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
       video.srcObject = null;
+      releaseWork();
     }
 
     return loadLib().then(function (Z) {
@@ -594,10 +641,7 @@
           }
           function measureBrightness() {
             try {
-              var t = document.createElement('canvas');
-              t.width = 32;
-              t.height = 32;
-              var tc = t.getContext('2d', { willReadFrequently: true });
+              var tc = getWork(32, 32);
               tc.drawImage(video, 0, 0, 32, 32);
               var d = tc.getImageData(0, 0, 32, 32).data;
               var sum = 0;
