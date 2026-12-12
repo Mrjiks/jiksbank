@@ -3645,13 +3645,18 @@
           closeScanner();
           if (navigator.vibrate) navigator.vibrate(60);
           applyScanResult(res);
-        }).then(function (stop) {
+        }, null, document.getElementById('scan-frame')).then(function (stop) {
           if (session !== scanSession) {
             stop();
             return;
           }
           scanStop = stop;
-          setScanStatus('Looking for a code… hold steady, fill the frame');
+          setScanStatus('Looking for a code… hold steady');
+          setTimeout(function () {
+            if (session === scanSession && scanStop) {
+              setScanStatus('Still looking… move a little closer or further away, avoid glare. Or tap "Take photo instead": photos are sharper.');
+            }
+          }, 9000);
         }).catch(function (err) {
           if (session !== scanSession) return;
           closeScanner();
@@ -4701,6 +4706,13 @@
               closeScanner();
               break;
 
+            case 'scan-photo-instead': {
+              closeScanner();
+              var camInp = document.getElementById('scan-camera-input');
+              if (camInp) camInp.click();
+              break;
+            }
+
             case 'receipt-paste':
               pasteReceiptText();
               break;
@@ -5295,7 +5307,7 @@
           var el = e.target;
           if (!el || !state || el.closest('#lock-screen')) return;
 
-          if (el.id === 'scan-file-input') {
+          if (el.id === 'scan-file-input' || el.id === 'scan-camera-input') {
             var scanFile = el.files && el.files[0];
             el.value = '';
             if (scanFile) scanFromPhoto(scanFile);

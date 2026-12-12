@@ -152,11 +152,14 @@
       <!-- Camera scanner (QR codes & barcodes). Frames are read on the device and never stored. -->
       <div id="scan-overlay" class="scan-overlay hidden" role="dialog" aria-label="Scan a code">
         <video id="scan-video" class="scan-video" playsinline muted></video>
-        <div class="scan-frame" aria-hidden="true"></div>
-        <div class="scan-top">Point the camera at a QR code or receipt barcode</div>
+        <div id="scan-frame" class="scan-frame" aria-hidden="true"><span class="scan-line"></span></div>
+        <div class="scan-top">Fit the QR code or barcode inside the frame. Hold 10–20 cm away.</div>
         <div class="scan-bottom">
           <div id="scan-status" class="scan-status">Starting camera…</div>
-          <button type="button" data-action="scan-cancel" class="scan-cancel">Cancel</button>
+          <div class="scan-bottom-row">
+            <button type="button" data-action="scan-photo-instead" class="scan-cancel scan-alt">&#128248; Take photo instead</button>
+            <button type="button" data-action="scan-cancel" class="scan-cancel">Cancel</button>
+          </div>
         </div>
       </div>
 
@@ -166,6 +169,7 @@
       <!-- Hidden file inputs -->
       <input id="import-json-file-input" type="file" accept=".json,.jiksbank,application/json,text/plain" class="hidden" />
       <input id="scan-file-input" type="file" accept="image/*" class="hidden" />
+      <input id="scan-camera-input" type="file" accept="image/*" capture="environment" class="hidden" />
       <input id="csv-file-input" type="file" accept=".csv,.txt,text/csv,text/comma-separated-values,text/plain" class="hidden" />
     </div>
   </div>

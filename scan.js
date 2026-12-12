@@ -388,25 +388,30 @@
     return libPromise;
   }
 
-  var reader = null;
-  function getReader(Z) {
-    if (reader) return reader;
+  var readers = {};
+  /** quick = fewer rows checked (fast, for live camera frames); otherwise thorough. */
+  function getReader(Z, quick) {
+    var key = quick ? 'quick' : 'hard';
+    if (readers[key]) return readers[key];
     var F = Z.BarcodeFormat;
     var hints = new Map();
     hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [
       F.QR_CODE, F.DATA_MATRIX, F.PDF_417, F.AZTEC,
       F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.CODABAR, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E
     ]);
-    hints.set(Z.DecodeHintType.TRY_HARDER, true);
-    reader = new Z.MultiFormatReader();
+    if (!quick) hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    var reader = new Z.MultiFormatReader();
     reader.setHints(hints);
+    readers[key] = reader;
     return reader;
   }
 
-  function decodeCanvas(Z, canvas) {
-    var r = getReader(Z);
+  function decodeCanvas(Z, canvas, globalBinarizer, quick) {
+    var r = getReader(Z, quick);
     try {
-      var bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+      var lum = new Z.HTMLCanvasElementLuminanceSource(canvas);
+      var bin = globalBinarizer && Z.GlobalHistogramBinarizer ? new Z.GlobalHistogramBinarizer(lum) : new Z.HybridBinarizer(lum);
+      var bitmap = new Z.BinaryBitmap(bin);
       var res = r.decodeWithState(bitmap);
       return { text: res.getText(), format: Z.BarcodeFormat[res.getBarcodeFormat()] || '' };
     } catch (e) {
@@ -442,9 +447,10 @@
           var w = img.naturalWidth;
           var h = img.naturalHeight;
           var found = null;
-          var attempts = [[1600, false], [900, false], [2400, false], [1600, true]];
+          var attempts = [[1600, false, false], [900, false, false], [2400, false, false], [1600, true, false],
+            [1600, false, true], [2400, false, true], [1600, true, true]];
           for (var i = 0; i < attempts.length && !found; i++) {
-            found = decodeCanvas(Z, drawScaled(img, w, h, attempts[i][0], attempts[i][1]));
+            found = decodeCanvas(Z, drawScaled(img, w, h, attempts[i][0], attempts[i][1]), attempts[i][2]);
           }
           URL.revokeObjectURL(url);
           resolve(found);
@@ -460,7 +466,44 @@
 
   /** Starts the camera in the given <video>. Calls onFound({text, format}) once, then stops.
    *  Returns a promise of a stop() function. */
-  function startCamera(video, onFound, onError) {
+  /** Maps the on-screen frame (over a video shown with object-fit: cover) to video pixels. */
+  function frameCrop(video, frameEl, vw, vh) {
+    var full = { x: 0, y: 0, w: vw, h: vh };
+    if (!frameEl) return full;
+    var vr = video.getBoundingClientRect();
+    var fr = frameEl.getBoundingClientRect();
+    if (!vr.width || !fr.width) return full;
+    var scale = Math.max(vr.width / vw, vr.height / vh);
+    var ox = (vr.width - vw * scale) / 2;
+    var oy = (vr.height - vh * scale) / 2;
+    // Read a little beyond the drawn frame so codes touching its edge still work.
+    var padX = fr.width * 0.08;
+    var padY = fr.height * 0.08;
+    var x = Math.max(0, (fr.left - vr.left - padX - ox) / scale);
+    var y = Math.max(0, (fr.top - vr.top - padY - oy) / scale);
+    var w = Math.min(vw - x, (fr.width + padX * 2) / scale);
+    var h = Math.min(vh - y, (fr.height + padY * 2) / scale);
+    if (w < 50 || h < 50) return full;
+    return { x: x, y: y, w: w, h: h };
+  }
+
+  function cropCanvas(video, crop, maxSide, rotate) {
+    var scale = Math.min(1, maxSide / Math.max(crop.w, crop.h));
+    var cw = Math.round(crop.w * scale);
+    var ch = Math.round(crop.h * scale);
+    var c = document.createElement('canvas');
+    c.width = rotate ? ch : cw;
+    c.height = rotate ? cw : ch;
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    if (rotate) {
+      ctx.translate(ch, 0);
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.drawImage(video, crop.x, crop.y, crop.w, crop.h, 0, 0, cw, ch);
+    return c;
+  }
+
+  function startCamera(video, onFound, onError, frameEl) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return Promise.reject(new Error('Camera is not available here. Use "From photo" instead.'));
     }
@@ -487,27 +530,33 @@
         video.muted = true;
         video.srcObject = s;
         return video.play().catch(function () { /* iOS may need a tap; frames still arrive */ }).then(function () {
+          // Ask for continuous focus where the browser supports it (ignored elsewhere).
+          try {
+            var track = s.getVideoTracks()[0];
+            var caps = track.getCapabilities ? track.getCapabilities() : {};
+            if (caps.focusMode && caps.focusMode.indexOf('continuous') >= 0) {
+              track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
+            }
+          } catch (e) { /* not supported */ }
+
           var frame = 0;
           function tick() {
             if (stopped) return;
             if (!busy && video.videoWidth) {
               busy = true;
               frame++;
-              // Alternate between the full frame and a sharper centre crop, which helps small receipt codes.
               var vw = video.videoWidth;
               var vh = video.videoHeight;
-              var c;
-              if (frame % 2) {
-                c = drawScaled(video, vw, vh, 1280, false);
-              } else {
-                var cw = Math.round(vw * 0.6);
-                var chh = Math.round(vh * 0.6);
-                c = document.createElement('canvas');
-                c.width = cw;
-                c.height = chh;
-                c.getContext('2d', { willReadFrequently: true }).drawImage(video, (vw - cw) / 2, (vh - chh) / 2, cw, chh, 0, 0, cw, chh);
-              }
-              var res = decodeCanvas(Z, c);
+              var crop = frameCrop(video, frameEl, vw, vh);
+              // Cycle through several ways of looking at the picture (quick reads most of the time,
+              // a thorough read every few frames):
+              // 0, 2, 4) the area inside the on-screen frame, full sharpness, quick
+              // 1) the same area turned 90° (barcodes held sideways), quick
+              // 3) the same area with a different black/white method (faint thermal prints), thorough
+              // 5) the same area, thorough
+              var pass = frame % 6;
+              var c = cropCanvas(video, crop, 1600, pass === 1);
+              var res = decodeCanvas(Z, c, pass === 3, !(pass === 3 || pass === 5));
               busy = false;
               if (res && res.text) {
                 stop();
@@ -515,7 +564,7 @@
                 return;
               }
             }
-            timer = setTimeout(tick, 180);
+            timer = setTimeout(tick, 60);
           }
           tick();
           return stop;
