@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <!-- Strict security policy: only this site's own scripts may run, and the app may not contact any server. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="format-detection" content="telephone=no" />
+
+  <title>JiksBank</title>
+  <meta name="description" content="Private, on-device personal finance tracker." />
+  <meta name="theme-color" content="#ffffff" />
+
+  <!-- iPhone home-screen app -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="JiksBank" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+
+  <link rel="stylesheet" href="styles.css" />
+  <script src="crypto.js" defer></script>
+  <script src="csv.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="viewport-wrap">
+    <div id="app-shell" class="app-shell">
+
+      <!-- Top Banner -->
+      <div class="demo-banner">
+        <span>&#128274; PRIVATE &bull; ENCRYPTED ON THIS DEVICE</span>
+        <button type="button" data-action="lock-now" class="demo-badge">Lock</button>
+      </div>
+
+      <!-- Sticky Header -->
+      <header class="app-header">
+        <div class="brand-left">
+          <div class="monogram-badge">J</div>
+          <div style="min-width:0;">
+            <div class="brand-name">JiksBank</div>
+            <div id="init-status-label" class="brand-meta">Personal tracker</div>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <button type="button" data-action="open-csv-import" class="btn-hdr-pill alt">
+            <span>&#8681;</span>
+            <span>Import</span>
+          </button>
+          <button type="button" data-action="open-sim-tx" data-preset="cat_groceries" class="btn-hdr-pill">
+            <span>+</span>
+            <span>Add Tx</span>
+          </button>
+          <button type="button" data-action="open-settings" aria-label="Settings" class="btn-gear">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Runtime Error & Recovery Card -->
+      <div id="runtime-error-card" class="error-card hidden">
+        <div class="row-between">
+          <strong>JiksBank Recovery Panel</strong>
+          <button type="button" data-action="hide-recovery-card" class="btn-soft" style="padding:3px 8px;font-size:11px;">Dismiss</button>
+        </div>
+        <p id="runtime-error-detail" style="line-height:1.4;"></p>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" data-action="open-settings" class="btn-soft" style="background:#1d4ed8;color:#ffffff;">Open Settings &amp; Backups</button>
+        </div>
+      </div>
+
+      <!-- Toast Layer -->
+      <div id="toast-container" class="toast-layer"></div>
+
+      <!-- Update banner (new version published) -->
+      <div id="update-banner" class="update-banner hidden">
+        <span>A new version of JiksBank is ready.</span>
+        <button type="button" data-action="apply-update" class="btn-soft">Reload</button>
+      </div>
+
+      <!-- Main Scrollable Viewport -->
+      <main id="main-scroll" class="main-scroll"></main>
+
+      <!-- 4-Tab Bottom Navigation -->
+      <nav id="bottom-nav" class="bottom-nav">
+        <button type="button" data-action="switch-tab" data-tab="home" class="nav-item active">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+          </svg>
+          <span>Home</span>
+        </button>
+
+        <button type="button" data-action="switch-tab" data-tab="accounts" class="nav-item">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+          </svg>
+          <span>Accounts</span>
+        </button>
+
+        <button type="button" data-action="switch-tab" data-tab="transfer" class="nav-item">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+          </svg>
+          <span>Transfer</span>
+        </button>
+
+        <button type="button" data-action="switch-tab" data-tab="activity" class="nav-item">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+          </svg>
+          <span>Activity</span>
+        </button>
+      </nav>
+
+      <!-- Modals & Bottom Sheets -->
+      <div id="deposit-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="deposit-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="add-card-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="add-card-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="link-wallet-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="link-wallet-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="open-account-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="open-account-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="account-detail-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="account-detail-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="sim-tx-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="sim-tx-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="settings-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="settings-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="export-tx-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="export-tx-modal-body" class="modal-body"></div></div>
+      </div>
+      <div id="csv-import-modal" data-action="close-modal-backdrop" class="modal-overlay hidden">
+        <div class="modal-panel"><div id="csv-import-modal-body" class="modal-body"></div></div>
+      </div>
+
+      <!-- Lock / first-run setup screen (covers everything until unlocked) -->
+      <div id="lock-screen" class="lock-screen"></div>
+
+      <!-- Hidden file inputs -->
+      <input id="import-json-file-input" type="file" accept=".json,.jiksbank,application/json,text/plain" class="hidden" />
+      <input id="csv-file-input" type="file" accept=".csv,.txt,text/csv,text/comma-separated-values,text/plain" class="hidden" />
+    </div>
+  </div>
+
+  <!-- Print-only statement area -->
+  <div id="print-root" class="print-root"></div>
+</body>
+</html>

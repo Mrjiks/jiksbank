@@ -1,0 +1,72 @@
+# JiksBank: private personal finance tracker (iPhone web app)
+
+JiksBank runs entirely on your phone. Your accounts and transactions are encrypted with your passcode
+(AES-256-GCM, key derived with PBKDF2-SHA256, 600,000 rounds) and stored only on the device.
+The app never sends data anywhere, and its security policy blocks it from contacting any server.
+
+## What's in this folder
+
+| File | Purpose |
+|---|---|
+| `index.html` | App page, iPhone home-screen settings, security policy |
+| `styles.css` | Styles |
+| `app.js` | The app |
+| `crypto.js` | Encryption (passcode → key, encrypt/decrypt) |
+| `csv.js` | Bank CSV reader (auto-detects columns, dates and number formats) |
+| `sw.js` | Service worker: makes the app open instantly and work offline |
+| `manifest.webmanifest` | App name, icon and colours for installing |
+| `icons/` | Home-screen icons |
+
+## 1. Publish on GitHub Pages (one time, about 5 minutes)
+
+You only need a free GitHub account. No command line is required.
+
+1. Sign in at github.com and turn on **two-factor authentication** (Settings → Password and authentication).
+   Anyone who controls this account could change the app's code, so this matters.
+2. Click **New repository**. Name it e.g. `jiksbank`, set it to **Public**, and click **Create repository**.
+   (Free GitHub Pages needs a public repository. Only the app's code is public; your data never goes there.)
+3. On the new repository page click **uploading an existing file**, drag in **everything in this folder**
+   (including the `icons` folder), and click **Commit changes**.
+4. Go to **Settings → Pages**. Under *Build and deployment* choose **Deploy from a branch**,
+   branch **main**, folder **/ (root)**, then **Save**.
+5. After a minute or two the page shows your address, e.g. `https://YOUR-USERNAME.github.io/jiksbank/`.
+
+## 2. Install on your iPhone
+
+1. Open the address in **Safari** (not Chrome; iOS only installs from Safari).
+2. Tap the **Share** button → **Add to Home Screen** → if an **Open as Web App** switch is shown, leave it on → **Add**.
+3. Open **JiksBank from the Home Screen icon** and create your passcode there.
+   (Safari and the Home Screen app keep separate storage, so set it up in the installed app.)
+4. When iOS offers to save the passcode in your Passwords/Keychain, accept it if you want
+   Face ID to fill it in next time.
+
+## 3. Import your bank transactions
+
+1. In your bank's app or online banking, export the account's transactions as **CSV**
+   (often called *Export*, *Download*, or *Umsätze exportieren*) and save the file to **Files**.
+2. In JiksBank tap **Import** → **Choose CSV File**.
+3. Check the preview. If something looks wrong, open **Columns & formats** to fix the column or date format.
+   Your choices are remembered for that bank's file format.
+4. Tap **Import**. Re-importing an overlapping period skips transactions that are already in the app.
+5. If you correct a transaction's category, tick *Always use this for …* and future imports learn it.
+
+## 4. Keep your data safe
+
+- **Back up regularly:** Settings → **Export Encrypted Backup** → *Save to Files* (or iCloud Drive).
+  Backups are encrypted with the passcode you had when you made them.
+- **There is no passcode reset.** If you forget it, the data cannot be recovered. Restore a backup instead.
+- **Deleting the Home Screen icon deletes the app's data.** Make a backup first.
+- The app locks itself after you leave it (1 minute by default; change this in Settings) and after 5 minutes idle.
+- Only the **last 4 digits** of cards are stored. Never enter full card numbers, CVVs or online-banking logins.
+
+## 5. Publishing an update
+
+1. Change the files.
+2. In `sw.js`, raise `CACHE_VERSION` (e.g. `jiksbank-v13.0.0` → `jiksbank-v13.0.1`). Without this, phones keep the old version.
+3. Upload the changed files to the repository again (**Add file → Upload files**).
+4. Open the app on the iPhone. A **"new version is ready"** bar appears; tap **Reload**.
+
+## Test on your computer
+
+From this folder run `python -m http.server 8765`, then open http://localhost:8765.
+Encryption only works on `https://` or `localhost`, so opening `index.html` directly from disk will not work.
