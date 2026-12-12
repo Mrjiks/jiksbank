@@ -451,16 +451,46 @@
       return new Promise(function (resolve, reject) {
         var url = URL.createObjectURL(file);
         var img = new Image();
+        img.style.imageOrientation = 'from-image'; // respect the photo's rotation info
         img.onload = function () {
           var w = img.naturalWidth;
           var h = img.naturalHeight;
           var found = null;
-          var attempts = [[1600, false, false], [900, false, false], [2400, false, false], [1600, true, false],
-            [1600, false, true], [2400, false, true], [1600, true, true]];
-          for (var i = 0; i < attempts.length && !found; i++) {
-            found = decodeCanvas(Z, drawScaled(img, w, h, attempts[i][0], attempts[i][1]), attempts[i][2]);
+          try {
+            var attempts = [[1600, false, false], [2400, false, false], [1600, true, false], [1600, false, true]];
+            for (var i = 0; i < attempts.length && !found; i++) {
+              found = decodeCanvas(Z, drawScaled(img, w, h, attempts[i][0], attempts[i][1]), attempts[i][2]);
+            }
+            // Still nothing: read overlapping tiles at full sharpness (both ways round).
+            // A code that is small in a large photo loses its thin bars when the whole photo is shrunk.
+            if (!found && Math.max(w, h) > 1800) {
+              var tw = Math.min(w, 1800);
+              var th = Math.min(h, 1800);
+              var xs = [];
+              var ys = [];
+              for (var x0 = 0; ; x0 += Math.round(tw / 2)) { xs.push(Math.min(x0, w - tw)); if (x0 + tw >= w) break; }
+              for (var y0 = 0; ; y0 += Math.round(th / 2)) { ys.push(Math.min(y0, h - th)); if (y0 + th >= h) break; }
+              for (var yi = 0; yi < ys.length && !found; yi++) {
+                for (var xi = 0; xi < xs.length && !found; xi++) {
+                  var crop = { x: xs[xi], y: ys[yi], w: tw, h: th };
+                  var tile = cropCanvas(img, crop, 1800, false);
+                  // Quick reads: tiles overlap by half, so every spot lands near the middle of some tile.
+                  found = decodeCanvas(Z, tile, false, true) || decodeCanvas(Z, tile, true, true) ||
+                    decodeCanvas(Z, cropCanvas(img, crop, 1800, true), false, true);
+                }
+              }
+            }
+          } catch (e) {
+            found = null;
           }
           URL.revokeObjectURL(url);
+          if (!found) {
+            var err = new Error('No QR code or barcode found in this ' + w + '×' + h + ' picture. ' +
+              'Take it closer so the code fills about half the width, in good light and without glare.');
+            err.notFound = true;
+            reject(err);
+            return;
+          }
           resolve(found);
         };
         img.onerror = function () {

@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.3.2'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.3.3'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -3677,7 +3677,7 @@
 
       function scanFromPhoto(file) {
         if (!window.JBScan) return;
-        showToast('Reading the picture…');
+        showToast('Reading the picture… this can take a few seconds');
         window.JBScan.decodeFile(file).then(function (res) {
           if (!res) {
             showToast('No QR code or barcode found. Try a sharper, closer picture.', 'error');
