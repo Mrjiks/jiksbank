@@ -2,7 +2,7 @@
  * Bump CACHE_VERSION every time you publish changed files, so phones pick up the update. */
 'use strict';
 
-var CACHE_VERSION = 'jiksbank-v13.0.1';
+var CACHE_VERSION = 'jiksbank-v13.0.2';
 var APP_SHELL = [
   './',
   './index.html',

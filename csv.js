@@ -367,8 +367,27 @@
       guess: guess,
       dateFormat: detectDateFormat(dateSamples),
       decimal: detectDecimal(moneySamples, parsed.delimiter),
+      centsLikely: looksLikeCents(dataRows, moneyCols),
       signature: headers.map(norm).join('|')
     };
+  }
+
+  /** Bank exports virtually always write cents ("-630.00" / "-630,00"). If no amount in the whole
+   *  file has a decimal separator and several have 3+ digits, the file stores cents ("-63000"). */
+  function looksLikeCents(rows, cols) {
+    var total = 0;
+    var big = 0;
+    for (var i = 0; i < rows.length; i++) {
+      for (var j = 0; j < cols.length; j++) {
+        var v = String(rows[i][cols[j]] || '').trim();
+        if (!v) continue;
+        if (/[.,]/.test(v)) return false;
+        if (!/\d/.test(v)) continue;
+        total++;
+        if (/\d{3,}/.test(v)) big++;
+      }
+    }
+    return total >= 3 && big / total >= 0.5;
   }
 
   function cell(r, idx) {

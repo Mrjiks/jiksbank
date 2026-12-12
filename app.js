@@ -3598,7 +3598,7 @@
             mapping.dateFormat = analysis.dateFormat;
             mapping.decimal = analysis.decimal;
             mapping.flipSign = false;
-            mapping.cents = false;
+            mapping.cents = Boolean(analysis.centsLikely);
             if (acc && acc.currency === 'USD' && analysis.guess.date >= 0) {
               var dateSamples = analysis.dataRows.slice(0, 60).map(function (r) { return r[analysis.guess.date]; });
               if (window.JBCsv.isDateAmbiguous(dateSamples)) mapping.dateFormat = 'MDY';
@@ -3614,7 +3614,8 @@
               mapping: mapping,
               useBalanceCol: mapping.balance >= 0,
               addToBalance: true,
-              fromProfile: Boolean(profile)
+              fromProfile: Boolean(profile),
+              centsAuto: Boolean(analysis.centsLikely)
             };
             renderCsvImportModal();
           } catch (err) {
@@ -3779,6 +3780,7 @@
                 '<span style="font-weight:800;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">&#128196; ' + escapeHtml(c.fileName) + '</span>' +
                 '<button type="button" data-action="csv-pick-file" style="font-weight:800;color:var(--primary);flex-shrink:0;">Change</button>' +
               '</div>' +
+              (c.centsAuto && c.mapping.cents ? '<div style="font-size:11px;color:var(--success);font-weight:700;">&#10003; This file writes amounts in cents (63000 = 630.00), so they are divided by 100. Untick under Columns &amp; formats if that is wrong.</div>' : '') +
               (c.fromProfile ? '<div style="font-size:11px;color:var(--success);font-weight:700;">&#10003; Using the column settings you saved for this bank format.</div>' : '') +
 
               '<div class="row-between" style="flex-wrap:wrap;gap:6px;">' +
