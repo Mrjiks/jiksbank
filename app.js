@@ -3598,10 +3598,13 @@
             mapping.dateFormat = analysis.dateFormat;
             mapping.decimal = analysis.decimal;
             mapping.flipSign = false;
+            mapping.cents = false;
             if (acc && acc.currency === 'USD' && analysis.guess.date >= 0) {
               var dateSamples = analysis.dataRows.slice(0, 60).map(function (r) { return r[analysis.guess.date]; });
               if (window.JBCsv.isDateAmbiguous(dateSamples)) mapping.dateFormat = 'MDY';
             }
+            // Profiles saved before v2 used an older column guesser; ignore them.
+            if (profile && profile.v !== 2) profile = null;
             if (profile && profile.mapping) {
               Object.keys(profile.mapping).forEach(function (k) { mapping[k] = profile.mapping[k]; });
             }
@@ -3834,6 +3837,10 @@
                     '<input id="csv-flip" type="checkbox" ' + (m.flipSign ? 'checked' : '') + ' />' +
                     '<span>Spending shows as positive numbers in this file (common for credit cards)</span>' +
                   '</label>' +
+                  '<label style="display:flex;align-items:flex-start;gap:8px;font-size:11.5px;font-weight:700;">' +
+                    '<input id="csv-cents" type="checkbox" ' + (m.cents ? 'checked' : '') + ' />' +
+                    '<span>Amounts are 100× too big (file stores cents, e.g. 1999 = 19.99)</span>' +
+                  '</label>' +
                 '</div>' +
               '</details>' +
 
@@ -3885,8 +3892,8 @@
         }
 
         var saved = {};
-        CSV_FIELD_KEYS.concat(['dateFormat', 'decimal', 'flipSign']).forEach(function (k) { saved[k] = ui.csv.mapping[k]; });
-        state.importProfiles[ui.csv.analysis.signature] = { mapping: saved, accountId: acc.id, savedAt: new Date().toISOString() };
+        CSV_FIELD_KEYS.concat(['dateFormat', 'decimal', 'flipSign', 'cents']).forEach(function (k) { saved[k] = ui.csv.mapping[k]; });
+        state.importProfiles[ui.csv.analysis.signature] = { v: 2, mapping: saved, accountId: acc.id, savedAt: new Date().toISOString() };
 
         sortTransactions();
         state.selectedTxIds = [];
@@ -5061,10 +5068,11 @@
             renderCsvImportModal();
             return;
           }
-          if (ui.csv && (el.id === 'csv-datefmt' || el.id === 'csv-decimal' || el.id === 'csv-flip' || el.id === 'csv-usebal' || el.id === 'csv-addbal')) {
+          if (ui.csv && (el.id === 'csv-datefmt' || el.id === 'csv-decimal' || el.id === 'csv-flip' || el.id === 'csv-cents' || el.id === 'csv-usebal' || el.id === 'csv-addbal')) {
             if (el.id === 'csv-datefmt') ui.csv.mapping.dateFormat = el.value;
             if (el.id === 'csv-decimal') ui.csv.mapping.decimal = el.value;
             if (el.id === 'csv-flip') ui.csv.mapping.flipSign = el.checked;
+            if (el.id === 'csv-cents') ui.csv.mapping.cents = el.checked;
             if (el.id === 'csv-usebal') ui.csv.useBalanceCol = el.checked;
             if (el.id === 'csv-addbal') ui.csv.addToBalance = el.checked;
             renderCsvImportModal();

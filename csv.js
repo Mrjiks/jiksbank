@@ -97,28 +97,33 @@
 
   // Keywords in priority order. Short generic words only match the whole header (exact: true).
   var FIELD_KEYWORDS = {
-    date: ['buchungstag', 'buchungsdatum', { k: 'buchung', exact: true }, 'booking date', 'transaction date', 'completed date', 'posting date',
-      'post date', 'date', 'datum', 'fecha', 'date operation', 'boekingsdatum', 'started date', 'valutadatum',
-      'wertstellung', 'value date', { k: 'data', exact: true }],
+    date: ['buchungstag', 'buchungsdatum', { k: 'buchung', exact: true }, 'booking date', 'booking day', 'transaction date',
+      'completed date', 'posting date', 'posting day', 'entry date', 'day of entry', 'post date', 'date', 'datum', 'fecha',
+      'date operation', 'boekingsdatum', 'started date', 'valutadatum', 'wertstellung', 'value date', { k: 'data', exact: true }],
     amount: ['betrag', 'amount', 'umsatz', 'montant', 'importe', 'bedrag', 'importo', 'transaction amount',
       { k: 'value', exact: true }, { k: 'sum', exact: true }],
     debit: ['money out', 'paid out', 'withdrawal', 'debit', 'soll', 'ausgang', 'belastung', { k: 'out', exact: true }],
     credit: ['money in', 'paid in', 'deposit', 'credit', 'haben', 'eingang', { k: 'in', exact: true }],
-    desc: ['beguenstigter/zahlungspflichtiger', 'zahlungsempfaenger', 'auftraggeber', 'payee', 'merchant',
-      'partner name', 'counterparty', 'empfaenger', 'beguenstigter', { k: 'name', exact: true }, 'description',
-      'beschreibung', 'libelle', 'concepto', 'omschrijving', 'details', 'buchungstext', 'verwendungszweck',
-      'payment reference', 'reference', 'memo'],
+    desc: ['beguenstigter/zahlungspflichtiger', 'beneficiary/payer', 'payee/payer', 'zahlungsempfaenger', 'auftraggeber',
+      'beneficiary', 'payee', 'payer', 'recipient', 'merchant', 'partner name', 'counterparty', 'empfaenger', 'beguenstigter',
+      { k: 'name', exact: true }, 'description', 'beschreibung', 'libelle', 'concepto', 'omschrijving', 'details',
+      'buchungstext', 'verwendungszweck', 'purpose', 'payment reference', { k: 'reference', exact: true }, 'memo'],
     descCredit: ['zahlungspflichtig'],
-    desc2: ['verwendungszweck', 'payment reference', 'reference', 'memo', 'description', 'buchungstext', 'details',
-      'mitteilung', 'communication'],
+    desc2: ['verwendungszweck', 'purpose', 'payment reference', { k: 'reference', exact: true }, 'remittance', 'memo',
+      'description', 'buchungstext', 'posting text', 'booking text', 'details', 'mitteilung', 'communication'],
     balance: ['saldo', 'kontostand', 'balance', 'solde'],
     currency: ['waehrung', 'currency', 'devise', 'moneda', 'valuta'],
     category: ['category', 'kategorie', 'categorie']
   };
 
-  function scoreHeader(header, keywords) {
+  // Columns that contain these words are identifiers or side amounts, never the main
+  // description or amount (e.g. "Mandate reference", "Creditor ID", "Original amount").
+  var NEVER_MAIN = /mandat|glaeubiger|creditor|kundenreferenz|customer ref|end-to-end|sammler|collective|ursprung|original|auslagen|charge|fee|gebuehr|iban|bic|konto|account|kontonummer|blz|sort code|exchange|rate|kurs|id$/;
+
+  function scoreHeader(header, keywords, field) {
     var h = norm(header);
     if (!h) return 0;
+    if ((field === 'desc' || field === 'desc2' || field === 'amount' || field === 'descCredit') && NEVER_MAIN.test(h)) return 0;
     for (var i = 0; i < keywords.length; i++) {
       var kw = keywords[i];
       var k = typeof kw === 'string' ? kw : kw.k;
@@ -142,7 +147,7 @@
       var bestScore = 0;
       headers.forEach(function (h, idx) {
         if (used[idx]) return;
-        var s = scoreHeader(h, FIELD_KEYWORDS[field]);
+        var s = scoreHeader(h, FIELD_KEYWORDS[field], field);
         if (s > bestScore) {
           bestScore = s;
           bestIdx = idx;
@@ -214,14 +219,29 @@
     return comma > dot ? ',' : '.';
   }
 
+  /** Parses a money value. The separator before the last 1-2 digits is always the decimal point,
+   *  whatever the file-wide setting says ("-630.00" and "-630,00" both give -630). The setting only
+   *  decides genuinely ambiguous values such as "1.234" (= 1234 with ',' decimals, 1.234 with '.'). */
   function parseAmount(raw, decimal) {
     var s = String(raw == null ? '' : raw).trim();
     if (!s || !/\d/.test(s)) return NaN;
     var neg = /^[-−–]/.test(s) || /[-−–]\s*$/.test(s) || /^\(.*\)$/.test(s) || /-\s*\d/.test(s);
     var t = s.replace(/[^\d.,]/g, '');
-    if (decimal === ',') t = t.replace(/\./g, '').replace(',', '.');
-    else t = t.replace(/,/g, '');
-    var n = parseFloat(t);
+    var m = t.match(/^(.*?)([.,])(\d{1,2})$/);
+    var n;
+    if (m) {
+      n = parseFloat(m[1].replace(/[.,]/g, '') + '.' + m[3]);
+    } else {
+      var both = t.indexOf('.') >= 0 && t.indexOf(',') >= 0;
+      var last = Math.max(t.lastIndexOf('.'), t.lastIndexOf(','));
+      if (both && last >= 0) {
+        n = parseFloat(t.slice(0, last).replace(/[.,]/g, '') + '.' + t.slice(last + 1));
+      } else if (decimal === ',') {
+        n = parseFloat(t.replace(/\./g, '').replace(',', '.'));
+      } else {
+        n = parseFloat(t.replace(/,/g, ''));
+      }
+    }
     if (!isFinite(n)) return NaN;
     return neg ? -n : n;
   }
@@ -377,6 +397,7 @@
         return;
       }
       if (mapping.flipSign) amount = -amount;
+      if (mapping.cents) amount = amount / 100;
       amount = Math.round(amount * 100) / 100;
       if (amount === 0) {
         skipped++;
@@ -387,6 +408,7 @@
       var desc2 = mapping.desc2 >= 0 && mapping.desc2 !== mapping.desc ? cell(r, mapping.desc2) : '';
       if (!desc) desc = desc2 || (amount < 0 ? 'Card / bank debit' : 'Bank credit');
       var bal = mapping.balance >= 0 ? parseAmount(cell(r, mapping.balance), mapping.decimal) : NaN;
+      if (mapping.cents && isFinite(bal)) bal = bal / 100;
       items.push({
         rowNo: rowNo,
         ts: ts,
