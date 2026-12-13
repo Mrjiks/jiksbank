@@ -65,7 +65,7 @@ In the **Activity** tab, tap **Dashboard** (next to **Ledger**) to see charts of
 - **Top shops and payees**
 - **Spending by weekday**
 
-Transfers between your own accounts are left out of income and spending.
+Under **Chart categories** you can pick one or more categories (for example Groceries + Dining) to chart only those. Tap **All** or **Show all** to go back. Transfers between your own accounts are left out of income and spending.
 
 ## 4. Scan invoices and receipts
 

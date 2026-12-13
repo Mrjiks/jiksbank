@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.5.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.5.1'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -552,6 +552,7 @@
       var ui = {
         activityView: 'ledger',
         dashPeriod: '6M',
+        dashCats: [],
         simAccountId: 'acc_main_checking',
         simDirection: 'debit',
         simCategory: 'Groceries',
@@ -2836,9 +2837,25 @@
         var scoped = state.transactions.filter(function (tx) {
           return f.accountId === 'ALL' || tx.accountId === f.accountId;
         });
-        // Moves between your own accounts are neither income nor spending.
-        var flows = scoped.filter(function (tx) { return tx.category !== 'Transfer'; });
         function val(tx) { return convertCurrency(tx.amount, tx.currency, base); }
+
+        // Categories that appear in this account, biggest first; the user can chart any of them.
+        var catSize = {};
+        scoped.forEach(function (tx) {
+          var c = tx.category || 'General';
+          catSize[c] = (catSize[c] || 0) + Math.abs(val(tx));
+        });
+        var allCats = Object.keys(catSize).sort(function (a2, b2) { return catSize[b2] - catSize[a2]; });
+        var pickedCats = (ui.dashCats || []).filter(function (c) { return catSize[c] !== undefined; });
+        var pickedMap = {};
+        pickedCats.forEach(function (c) { pickedMap[c] = true; });
+        var catFiltered = pickedCats.length > 0;
+
+        // Moves between your own accounts are neither income nor spending (unless Transfer is picked).
+        var flows = scoped.filter(function (tx) {
+          var c = tx.category || 'General';
+          return catFiltered ? Boolean(pickedMap[c]) : c !== 'Transfer';
+        });
         function inRange(tx, a, b) { var t = dashTs(tx); return t >= a && t < b; }
 
         var monthsBack = { '1M': 1, '3M': 3, '6M': 6, '12M': 12 }[period];
@@ -2877,9 +2894,22 @@
           '<section class="stack-sm">' +
             '<div class="grid-2" style="align-items:center;">' +
               '<select id="act-acc-filter">' + accOpts + '</select>' +
-              '<div class="dash-range">' + escapeHtml(rangeText) + '<br><span>in ' + escapeHtml(base) + ' · transfers left out</span></div>' +
+              '<div class="dash-range">' + escapeHtml(rangeText) + '<br><span>in ' + escapeHtml(base) +
+                (catFiltered ? ' · ' + pickedCats.length + ' categor' + (pickedCats.length === 1 ? 'y' : 'ies') : ' · transfers left out') + '</span></div>' +
             '</div>' +
             '<div class="seg-group" style="grid-template-columns:repeat(5,1fr);">' + periodBtns + '</div>' +
+            (allCats.length
+              ? '<div class="dash-cats">' +
+                  '<div class="dash-cats-label">Chart categories' + (catFiltered ? ' <button type="button" data-action="dash-cat" data-cat="" class="dash-cats-clear">Show all</button>' : '') + '</div>' +
+                  '<div class="cat-pill-strip">' +
+                    '<button type="button" data-action="dash-cat" data-cat="" class="cat-pill ' + (catFiltered ? '' : 'active') + '">All</button>' +
+                    allCats.map(function (c) {
+                      return '<button type="button" data-action="dash-cat" data-cat="' + escapeHtml(c) + '" class="cat-pill ' + (pickedMap[c] ? 'active' : '') + '" aria-pressed="' + (pickedMap[c] ? 'true' : 'false') + '">' +
+                        escapeHtml(getCategoryStyle(c).icon) + ' ' + escapeHtml(c) + '</button>';
+                    }).join('') +
+                  '</div>' +
+                '</div>'
+              : '') +
           '</section>';
 
         if (!scoped.length) {
@@ -2895,8 +2925,20 @@
         }
 
         // --- Summary tiles
-        var kpis =
-          '<section class="dash-kpis">' +
+        var oneSided = catFiltered && (income === 0 || spend === 0);
+        var spendSide = spend > 0 || income === 0;
+        var sideCount = cur.filter(function (tx) { return spendSide ? val(tx) < 0 : val(tx) >= 0; }).length;
+        var sideTotal = spendSide ? spend : income;
+        var kpis = oneSided
+          ? '<section class="dash-kpis">' +
+              (spendSide
+                ? dashKpi('Money out', dashMoney(spend), changeNote(spend, prevSpend, true), 'dash-bad')
+                : dashKpi('Money in', dashMoney(income), changeNote(income, prevIncome, false), 'dash-good')) +
+              dashKpi(spendSide ? 'Payments' : 'Credits', String(sideCount), 'in this period', '') +
+              dashKpi('Average amount', dashMoney(sideCount ? sideTotal / sideCount : 0), 'per transaction', '') +
+              dashKpi(spendSide ? 'Spent per day' : 'Received per day', dashMoney(sideTotal / days), 'average over ' + days + ' day' + (days === 1 ? '' : 's'), '') +
+            '</section>'
+          : '<section class="dash-kpis">' +
             dashKpi('Money in', dashMoney(income), changeNote(income, prevIncome, false), 'dash-good') +
             dashKpi('Money out', dashMoney(spend), changeNote(spend, prevSpend, true), 'dash-bad') +
             dashKpi('Net', (net >= 0 ? '+' : '') + dashMoney(net), income > 0 ? (net >= 0 ? 'You kept ' + Math.round(net / income * 100) + '% of income' : 'Spent more than came in') : '', net >= 0 ? 'dash-good' : 'dash-bad') +
@@ -2943,7 +2985,9 @@
 
         // --- Balance over time, rebuilt backwards from today's balance
         var balanceBox;
-        if (state.hideBalances) {
+        if (catFiltered) {
+          balanceBox = '';  // account balance does not belong to a category
+        } else if (state.hideBalances) {
           balanceBox = '<section class="surface-card stack-sm"><div class="sec-title">Balance over time</div>' +
             '<p style="font-size:11.5px;color:var(--muted);">Balances are hidden. Tap <b>Show</b> on the Home tab to see this chart.</p></section>';
         } else {
@@ -3036,7 +3080,9 @@
         }
         var categories = dashChartBox(
           'Spending by category',
-          catRows.length ? escapeHtml(catKeys[0]) + ' is your biggest expense' : 'No spending in this period',
+          catRows.length
+            ? (catFiltered && catKeys.length === 1 ? escapeHtml(catKeys[0]) + ' only' : escapeHtml(catKeys[0]) + ' is the biggest expense')
+            : 'No spending in this period',
           '',
           catRows.length ? dashBarRows(catRows, spend) : '',
           catRows.length ? 'Tap a row for details' : ''
@@ -5519,6 +5565,20 @@
               var scroller = document.getElementById('main-scroll');
               if (scroller) scroller.scrollTop = 0;
               break;
+
+            case 'dash-cat': {
+              var pickCat = el.dataset.cat || '';
+              if (!pickCat) {
+                ui.dashCats = [];
+              } else {
+                ui.dashCats = (ui.dashCats || []).slice();
+                var ci = ui.dashCats.indexOf(pickCat);
+                if (ci >= 0) ui.dashCats.splice(ci, 1);
+                else ui.dashCats.push(pickCat);
+              }
+              render();
+              break;
+            }
 
             case 'dash-period':
               ui.dashPeriod = el.dataset.period || '6M';
