@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.4.1'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.4.2'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -2568,7 +2568,7 @@
             '<div class="row-between" style="flex-wrap:wrap;gap:6px;">' +
               '<div style="display:flex;gap:5px;">' +
                 '<button type="button" data-action="select-all-visible-tx" class="btn-soft" style="padding:5px 9px;font-size:10.5px;background:#ffffff;border:1px solid var(--border);">' +
-                  (allVisibleSelected ? 'Deselect Visible' : 'Select All Visible') +
+                  (allVisibleSelected ? 'Deselect All (' + filtered.length + ')' : 'Select All (' + filtered.length + ')') +
                 '</button>' +
                 '<button type="button" data-action="clear-selected-tx" ' + (selCount === 0 ? 'disabled' : '') + ' class="btn-soft" style="padding:5px 9px;font-size:10.5px;background:#ffffff;border:1px solid var(--border);">' +
                   'Clear Selection' +
@@ -2599,7 +2599,15 @@
           '</section>' +
 
           '<section class="surface-card">' +
-            '<div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:var(--muted);margin-bottom:4px;">Ledger (' + filtered.length + ')</div>' +
+            '<div class="row-between" style="margin-bottom:4px;">' +
+              '<div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:var(--muted);">Ledger (' + filtered.length + ')</div>' +
+              (filtered.length
+                ? '<label class="select-all-filtered">' +
+                    '<input type="checkbox" data-action="select-all-visible-tx" ' + (allVisibleSelected ? 'checked' : '') + ' aria-label="Select all filtered transactions" />' +
+                    '<span>' + (allVisibleSelected ? 'All ' + filtered.length + ' selected' : 'Select all ' + filtered.length) + '</span>' +
+                  '</label>'
+                : '') +
+            '</div>' +
             '<div>' + txListHtml + '</div>' +
           '</section>'
         );
@@ -4918,12 +4926,11 @@
                 var visMap = {};
                 vis.forEach(function (t) { visMap[t.id] = true; });
                 state.selectedTxIds = state.selectedTxIds.filter(function (id) { return !visMap[id]; });
-                showToast('Deselected visible transactions', 'info');
+                showToast('Deselected ' + vis.length + ' transactions', 'info');
               } else {
-                vis.forEach(function (t) {
-                  if (state.selectedTxIds.indexOf(t.id) < 0) state.selectedTxIds.push(t.id);
-                });
-                showToast('Selected ' + vis.length + ' visible transactions', 'info');
+                // Select exactly what the filters show, so "Export Selected" matches the list.
+                state.selectedTxIds = vis.map(function (t) { return t.id; });
+                showToast('Selected all ' + vis.length + ' filtered transactions', 'info');
               }
               saveState();
               render();
