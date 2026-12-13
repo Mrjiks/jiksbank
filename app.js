@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.4.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.4.1'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -2183,7 +2183,7 @@
 
       function renderHome() {
         var totalUsd = getCombinedBalance(state);
-        var recent = state.transactions.slice(0, 4);
+        var recent = state.transactions.slice(0, 6);
 
         var stripHtml = state.accounts.map(function (acc) {
           return (
@@ -2214,7 +2214,7 @@
                       '<div style="font-size:10.5px;color:var(--muted);">' + escapeHtml(tx.category) + ' &bull; ' + escapeHtml(tx.date) + '</div>' +
                     '</div>' +
                   '</div>' +
-                  '<span class="mono" style="font-size:12px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--ink)') + ';flex-shrink:0;">' +
+                  '<span class="mono" style="font-size:12px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--danger)') + ';flex-shrink:0;">' +
                     (pos ? '+' : '') + escapeHtml(formatMoney(tx.amount, tx.currency)) +
                   '</span>' +
                 '</div>'
@@ -2531,7 +2531,7 @@
                     '</div>' +
                   '</div>' +
                   '<div style="text-align:right;flex-shrink:0;">' +
-                    '<div class="mono" style="font-size:12px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--ink)') + ';">' +
+                    '<div class="mono" style="font-size:12px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--danger)') + ';">' +
                       (pos ? '+' : '') + escapeHtml(formatMoney(tx.amount, tx.currency)) +
                     '</div>' +
                     '<span class="tag-pill" style="background:' + st.bg + ';color:' + st.text + ';margin-top:3px;">' + escapeHtml(tx.category) + '</span>' +
@@ -3320,7 +3320,7 @@
                     '<div style="font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(tx.title) + '</div>' +
                     '<div style="font-size:10px;color:var(--muted);">' + escapeHtml(tx.date) + '</div>' +
                   '</div>' +
-                  '<span class="mono" style="font-size:11.5px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--ink)') + ';flex-shrink:0;">' +
+                  '<span class="mono" style="font-size:11.5px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--danger)') + ';flex-shrink:0;">' +
                     (pos ? '+' : '') + escapeHtml(formatMoney(tx.amount, tx.currency)) +
                   '</span>' +
                 '</div>'
@@ -3416,7 +3416,7 @@
               '<div style="min-width:0;">' +
                 '<span class="tag-pill" style="background:#eff6ff;color:var(--primary);">' + escapeHtml(tx.category) + '</span>' +
                 '<div style="font-size:15px;font-weight:800;margin-top:4px;word-break:break-word;">' + escapeHtml(tx.title) + '</div>' +
-                '<div class="mono" style="font-size:20px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--ink)') + ';margin-top:2px;">' +
+                '<div class="mono" style="font-size:20px;font-weight:800;color:' + (pos ? 'var(--success)' : 'var(--danger)') + ';margin-top:2px;">' +
                   (pos ? '+' : '') + escapeHtml(formatMoney(tx.amount, tx.currency)) +
                 '</div>' +
               '</div>' +
@@ -4040,7 +4040,7 @@
                     '<div style="font-size:10px;color:var(--muted);">' + escapeHtml(formatDateLabel(it.ts)) + ' &bull; ' + escapeHtml(it.category) + '</div>' +
                   '</div>' +
                 '</div>' +
-                '<span class="mono" style="font-size:11.5px;font-weight:800;flex-shrink:0;color:' + (pos ? 'var(--success)' : 'var(--ink)') + ';">' + (pos ? '+' : '') + escapeHtml(formatMoney(it.amount, acc.currency)) + '</span>' +
+                '<span class="mono" style="font-size:11.5px;font-weight:800;flex-shrink:0;color:' + (pos ? 'var(--success)' : 'var(--danger)') + ';">' + (pos ? '+' : '') + escapeHtml(formatMoney(it.amount, acc.currency)) + '</span>' +
               '</div>'
             );
           }).join('');
