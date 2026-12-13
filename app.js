@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.5.1'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.8.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -196,6 +196,9 @@
         Freelance: { icon: '🎨', bg: '#e0f2fe', text: '#0369a1', bar: '#0284c7' },
         Refund: { icon: '↩️', bg: '#ecfdf5', text: '#047857', bar: '#10b981' },
         Cashback: { icon: '✨', bg: '#fef9c3', text: '#854d0e', bar: '#ca8a04' },
+        Shopping: { icon: '🛍️', bg: '#fdf2f8', text: '#9d174d', bar: '#db2777' },
+        Education: { icon: '🎓', bg: '#eef2ff', text: '#3730a3', bar: '#4f46e5' },
+        'Friends & Family': { icon: '👥', bg: '#f0fdfa', text: '#115e59', bar: '#0d9488' },
         General: { icon: '🗂️', bg: '#f1f5f9', text: '#334155', bar: '#64748b' },
         Deposit: { icon: '🏦', bg: '#ecfdf5', text: '#065f46', bar: '#059669' },
         Transfer: { icon: '💸', bg: '#eff6ff', text: '#1d4ed8', bar: '#1d4ed8' }
@@ -291,6 +294,15 @@
             defaultAmount: 16.80,
             icon: '✨'
           }
+        ].concat(createCategoriesAddedV2());
+      }
+
+      /** Categories added in 13.7 (also added once to existing vaults on load). */
+      function createCategoriesAddedV2() {
+        return [
+          { id: 'cat_shopping', label: 'Shopping', type: 'debit', defaultMerchant: 'Online order • Shop', defaultAmount: 35.00, icon: '🛍️' },
+          { id: 'cat_education', label: 'Education', type: 'debit', defaultMerchant: 'Online course', defaultAmount: 14.99, icon: '🎓' },
+          { id: 'cat_friends', label: 'Friends & Family', type: 'debit', defaultMerchant: 'Money sent to a person', defaultAmount: 50.00, icon: '👥' }
         ];
       }
 
@@ -722,6 +734,12 @@
         var categories = Array.isArray(raw.categories)
           ? normalizeCategoriesList(raw.categories)
           : createDefaultCategories();
+        // One-time: give existing vaults the categories added in 13.7 (later deletions are respected).
+        if (Array.isArray(raw.categories) && !(Number(raw.catSetVersion) >= 2)) {
+          createCategoriesAddedV2().forEach(function (nc) {
+            if (!categories.some(function (c) { return c.label === nc.label; })) categories.push(nc);
+          });
+        }
 
         var transactions = Array.isArray(raw.transactions)
           ? raw.transactions.map(function (t, idx) {
@@ -739,6 +757,7 @@
                 note: String(t.note || ''),
                 ts: isFinite(Number(t.ts)) && Number(t.ts) > 0 ? Number(t.ts) : null,
                 importFp: t.importFp ? String(t.importFp) : undefined,
+                autoCategory: t.autoCategory ? String(t.autoCategory) : undefined,
                 source: t.source ? String(t.source) : undefined
               };
             })
@@ -787,6 +806,7 @@
           externalCards: externalCards,
           connectedWallets: connectedWallets,
           categories: categories,
+          catSetVersion: 2,
           accounts: accounts,
           virtualCard: virtualCard,
           transactions: transactions,
@@ -794,7 +814,8 @@
             search: String(fRaw.search || ''),
             accountId: String(fRaw.accountId || 'ALL'),
             category: String(fRaw.category || 'ALL'),
-            txType: txType
+            txType: txType,
+            sort: LEDGER_SORT_KEYS.indexOf(fRaw.sort) >= 0 ? fRaw.sort : 'date_desc'
           },
           selectedTxIds: selectedTxIds
         };
@@ -1483,10 +1504,121 @@
       // =========================================================================
       // 5. TRANSACTION SELECTION & MULTI-FORMAT EXPORT ENGINE (CSV, JSON, MD, PDF)
       // =========================================================================
+      // -------------------------------------------------------------------------
+      // Ledger sorting. Every option ends with the same tie-breakers (newest date,
+      // then latest time, then the order transactions are stored in), so the list
+      // never jumps around between renders and equal values keep a sensible order.
+      // -------------------------------------------------------------------------
+      var LEDGER_SORTS = [
+        ['date_desc', 'Newest first'],
+        ['date_asc', 'Oldest first'],
+        ['out_desc', 'Biggest spending first'],
+        ['in_desc', 'Biggest income first'],
+        ['abs_desc', 'Largest amount first'],
+        ['abs_asc', 'Smallest amount first'],
+        ['name_asc', 'Name A–Z'],
+        ['name_desc', 'Name Z–A'],
+        ['cat_asc', 'Category A–Z'],
+        ['acc_asc', 'Account A–Z']
+      ];
+      var LEDGER_SORT_KEYS = LEDGER_SORTS.map(function (o) { return o[0]; });
+
+      var ledgerCollator = (function () {
+        try {
+          return new Intl.Collator(undefined, { sensitivity: 'base', numeric: true, ignorePunctuation: true });
+        } catch (e) {
+          return null;
+        }
+      })();
+
+      function compareText(a, b) {
+        a = String(a || '').trim();
+        b = String(b || '').trim();
+        if (!a && b) return 1;   // empty names go last
+        if (a && !b) return -1;
+        if (ledgerCollator) return ledgerCollator.compare(a, b);
+        a = a.toLowerCase();
+        b = b.toLowerCase();
+        return a < b ? -1 : a > b ? 1 : 0;
+      }
+
+      /** Minutes since midnight from "07:16", "7:16 PM", "19:06:34"; -1 when unknown. */
+      function txMinutes(tx) {
+        var m = String(tx.time || '').match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?/);
+        if (!m) return -1;
+        var h = Number(m[1]) % 24;
+        if (m[3]) {
+          var pm = /p/i.test(m[3]);
+          h = (h % 12) + (pm ? 12 : 0);
+        }
+        return h * 60 + Number(m[2]);
+      }
+
+      /** Amount in the main currency, so accounts in different currencies compare fairly. */
+      function txBaseAmount(tx) {
+        var v = convertCurrency(Number(tx.amount) || 0, tx.currency || state.baseCurrency, state.baseCurrency);
+        return isFinite(v) ? v : 0;
+      }
+
+      function sortLedger(list, sortKey) {
+        var key = LEDGER_SORT_KEYS.indexOf(sortKey) >= 0 ? sortKey : 'date_desc';
+        var accName = {};
+        state.accounts.forEach(function (a) { accName[a.id] = a.name; });
+        var order = {};
+        state.transactions.forEach(function (tx, i) { order[tx.id] = i; });
+
+        var rows = list.map(function (tx, i) {
+          return {
+            tx: tx,
+            ts: Number(tx.ts) || txTimestamp(tx) || 0,
+            min: txMinutes(tx),
+            amt: txBaseAmount(tx),
+            idx: order[tx.id] != null ? order[tx.id] : 1e9 + i
+          };
+        });
+
+        function newestFirst(a, b) {
+          return (b.ts - a.ts) || (b.min - a.min) || (a.idx - b.idx);
+        }
+
+        var primary = {
+          date_desc: function () { return 0; },
+          date_asc: function (a, b) { return (a.ts - b.ts) || (a.min - b.min) || (b.idx - a.idx); },
+          // Spending (negative) by size first, then income smallest-first at the bottom.
+          out_desc: function (a, b) {
+            var ao = a.amt < 0, bo = b.amt < 0;
+            if (ao !== bo) return ao ? -1 : 1;
+            return ao ? a.amt - b.amt : a.amt - b.amt;
+          },
+          in_desc: function (a, b) {
+            var ai = a.amt > 0, bi = b.amt > 0;
+            if (ai !== bi) return ai ? -1 : 1;
+            return ai ? b.amt - a.amt : b.amt - a.amt;
+          },
+          abs_desc: function (a, b) { return Math.abs(b.amt) - Math.abs(a.amt); },
+          abs_asc: function (a, b) { return Math.abs(a.amt) - Math.abs(b.amt); },
+          name_asc: function (a, b) { return compareText(a.tx.title, b.tx.title); },
+          name_desc: function (a, b) {
+            var at = String(a.tx.title || '').trim(), bt = String(b.tx.title || '').trim();
+            if (!at || !bt) return compareText(at, bt);   // empty names still go last
+            return compareText(bt, at);
+          },
+          cat_asc: function (a, b) { return compareText(a.tx.category || 'General', b.tx.category || 'General'); },
+          acc_asc: function (a, b) { return compareText(accName[a.tx.accountId] || '', accName[b.tx.accountId] || ''); }
+        }[key];
+
+        rows.sort(function (a, b) {
+          var d = primary(a, b);
+          if (d !== 0 && isFinite(d)) return d;
+          return key === 'date_asc' ? 0 : newestFirst(a, b);
+        });
+        return rows.map(function (r) { return r.tx; });
+      }
+
       function getFilteredActivityTransactions() {
         var f = state.filters;
         var q = (f.search || '').trim().toLowerCase();
-        return state.transactions.filter(function (tx) {
+        var list = state.transactions.filter(function (tx) {
           var okAcc = f.accountId === 'ALL' || tx.accountId === f.accountId;
           var okCat = f.category === 'ALL' || tx.category === f.category;
           var okType = f.txType === 'ALL'
@@ -1499,6 +1631,7 @@
             || (tx.note || '').toLowerCase().indexOf(q) >= 0;
           return okAcc && okCat && okType && okSearch;
         });
+        return sortLedger(list, f.sort);
       }
 
       function getAccountNameById(accId) {
@@ -1525,7 +1658,7 @@
           effectiveScope: scope,
           selectedCount: selectedList.length,
           allCount: state.transactions.length,
-          items: baseList
+          items: sortLedger(baseList, state.filters.sort)
         };
       }
 
@@ -2568,6 +2701,17 @@
                 '<button type="button" data-action="set-tx-type-filter" data-tx-type="DEBIT" class="seg-tab ' + (f.txType === 'DEBIT' ? 'active' : '') + '">Debits</button>' +
                 '<button type="button" data-action="set-tx-type-filter" data-tx-type="CREDIT" class="seg-tab ' + (f.txType === 'CREDIT' ? 'active' : '') + '">Credits</button>' +
               '</div>' +
+            '</div>' +
+            '<div class="ledger-sort">' +
+              '<label for="act-sort">&#8693; Sort</label>' +
+              '<select id="act-sort" aria-label="Sort transactions">' +
+                LEDGER_SORTS.map(function (o) {
+                  return '<option value="' + o[0] + '" ' + ((f.sort || 'date_desc') === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
+                }).join('') +
+              '</select>' +
+              ((f.sort || 'date_desc') !== 'date_desc'
+                ? '<button type="button" data-action="reset-ledger-sort" class="ledger-sort-reset">Reset</button>'
+                : '') +
             '</div>' +
           '</section>' +
 
@@ -4165,6 +4309,8 @@
       }
 
       var BUILTIN_CATEGORY_RULES = [
+        // Repaying PayPal "Pay Later" / buyer credit: the purchase itself was already counted.
+        { cat: 'Transfer', dir: 'debit', kw: ['paypal (europe)', 'paypal europe', 'paypal ratenzahlung', 'paypal pay later'] },
         { cat: 'Salary', dir: 'credit', kw: ['gehalt', 'lohn', 'salary', 'payroll', 'bezuege', 'wages', 'besoldung', 'paye'] },
         { cat: 'Refund', dir: 'credit', kw: ['erstattung', 'rueckerstattung', 'refund', 'storno', 'retoure', 'rueckzahlung'] },
         { cat: 'Cashback', dir: 'credit', kw: ['cashback', 'cash back'] },
@@ -4172,8 +4318,12 @@
         { cat: 'Groceries', dir: 'debit', kw: ['rewe', 'edeka', 'aldi', 'lidl', 'kaufland', 'netto', 'penny', 'norma', 'tegut', 'globus', 'denns', 'alnatura', 'rossmann', 'dm drogerie', 'dm-drogerie', 'mueller drogerie', 'tesco', 'sainsbury', 'sainsburys', 'asda', 'morrisons', 'waitrose', 'co-op', 'whole foods', 'trader joe', 'walmart', 'kroger', 'safeway', 'costco', 'target', 'carrefour', 'billa', 'hofer', 'jumbo', 'albert heijn', 'mercadona', 'monoprix', 'leclerc', 'intermarche', 'auchan', 'supermarkt', 'supermarket', 'grocery', 'groceries'] },
         { cat: 'Dining', dir: 'debit', kw: ['restaurant', 'cafe', 'coffee', 'starbucks', 'mcdonalds', 'mcdonald', 'burger king', 'kfc', 'subway', 'pizza', 'lieferando', 'uber eats', 'ubereats', 'deliveroo', 'wolt', 'doordash', 'grubhub', 'just eat', 'bistro', 'baeckerei', 'backerei', 'bakery', 'imbiss', 'dominos', 'vapiano', 'kebab', 'sushi', 'pret', 'costa coffee', 'greggs', 'nandos'] },
         { cat: 'Transit', dir: 'debit', kw: ['db vertrieb', 'deutsche bahn', 'db fernverkehr', 'db bahn', 'bvg', 'mvg', 'hvv', 'vbb', 'rmv', 'kvb', 'vrr', 'flixbus', 'flixtrain', 'uber', 'bolt', 'lyft', 'freenow', 'free now', 'tfl', 'trainline', 'shell', 'aral', 'esso', 'jet tankstelle', 'tankstelle', 'parkhaus', 'parking', 'sixt', 'ryanair', 'lufthansa', 'easyjet', 'eurowings', 'deutschlandticket', 'oyster', 'mta', 'amtrak'] },
-        { cat: 'Subscriptions', dir: 'debit', kw: ['netflix', 'spotify', 'disney', 'apple.com', 'apple com bill', 'itunes', 'google play', 'youtube', 'amazon prime', 'prime video', 'audible', 'dazn', 'sky deutschland', 'adobe', 'microsoft', 'icloud', 'openai', 'chatgpt', 'patreon', 'dropbox', 'xbox', 'playstation', 'nintendo', 'paramount', 'hbo', 'hulu', 'crunchyroll'] },
-        { cat: 'Utilities', dir: 'debit', kw: ['strom', 'stadtwerke', 'vattenfall', 'e.on', 'eon energie', 'enbw', 'rwe', 'gasag', 'wasser', 'vodafone', 'telekom', 'o2', 'congstar', '1&1', 'rundfunk', 'ard zdf', 'electric', 'electricity', 'water', 'british gas', 'octopus energy', 'virgin media', 'comcast', 'verizon', 'at&t', 't-mobile', 'internet', 'mobilfunk', 'energie', 'energy'] },
+        { cat: 'Subscriptions', dir: 'debit', kw: ['netflix', 'spotify', 'disney', 'apple.com', 'apple com bill', 'itunes', 'google play', 'youtube', 'amazon prime', 'prime video', 'audible', 'dazn', 'sky deutschland', 'adobe', 'microsoft', 'icloud', 'openai', 'chatgpt', 'patreon', 'dropbox', 'xbox', 'playstation', 'nintendo', 'paramount', 'hbo', 'hulu', 'crunchyroll', 'google payment', 'catholic match', 'tinder', 'bumble', 'badoo', 'social online payments', 'parship', 'elitepartner', 'match.com', 'hinge'] },
+        { cat: 'Education', dir: 'debit', kw: ['udemy', 'coursera', 'skillshare', 'duolingo', 'babbel', 'linkedin learning', 'edx', 'masterclass', 'busuu', 'volkshochschule', 'vhs', 'goethe-institut', 'goethe institut'] },
+        { cat: 'Shopping', dir: 'debit', kw: ['vinted', 'kleiderkreisel', 'temu', 'amazon', 'amzn', 'ebay', 'zalando', 'otto', 'aliexpress', 'shein', 'wish', 'etsy', 'ikea', 'mediamarkt', 'media markt', 'saturn', 'h&m', 'primark', 'tk maxx', 'about you', 'decathlon', 'kik', 'deichmann', 'zara', 'c&a', 'handyhuellen', 'apple store', 'conrad', 'alternate', 'notebooksbilliger', 'cyberport', 'thalia', 'hugendubel', 'galeria'] },
+        { cat: 'Utilities', dir: 'debit', kw: ['strom', 'stadtwerke', 'vattenfall', 'e.on', 'eon energie', 'enbw', 'rwe', 'gasag', 'wasser', 'vodafone', 'telekom', 'o2', 'congstar', '1&1', 'rundfunk', 'ard zdf', 'electric', 'electricity', 'water', 'british gas', 'octopus energy', 'virgin media', 'comcast', 'verizon', 'at&t', 't-mobile', 'internet', 'mobilfunk', 'energie', 'energy', 'yolla', 'lycamobile', 'lebara', 'skype', 'rebtel', 'aldi talk', 'fonic', 'blau.de', 'ortel'] },
+        // PayPal person-to-person payments ("Mobile Payment") go to or come from people.
+        { cat: 'Friends & Family', dir: 'any', kw: ['mobile payment', 'freunde und familie', 'friends and family'] },
         { cat: 'Transfer', dir: 'any', kw: ['umbuchung', 'eigenuebertrag', 'transfer to', 'transfer from', 'top-up', 'topup', 'aufladung', 'sparplan', 'savings transfer'] }
       ];
       BUILTIN_CATEGORY_RULES.forEach(function (r) {
@@ -4420,7 +4570,7 @@
       // =========================================================================
       // 9c. BANK CSV IMPORT
       // =========================================================================
-      var CSV_FIELD_KEYS = ['date', 'amount', 'debit', 'credit', 'desc', 'desc2', 'descCredit', 'balance', 'currency', 'category'];
+      var CSV_FIELD_KEYS = ['date', 'amount', 'debit', 'credit', 'desc', 'desc2', 'descCredit', 'balance', 'currency', 'category', 'uid', 'time'];
 
       function currentCsvAccount() {
         return state.accounts.find(function (a) { return a.id === ui.csvAccountId; }) || state.accounts[0];
@@ -4470,6 +4620,7 @@
               mapping: mapping,
               useBalanceCol: mapping.balance >= 0,
               addToBalance: true,
+              replaceMode: false,
               fromProfile: Boolean(profile),
               centsAuto: Boolean(analysis.centsLikely)
             };
@@ -4483,6 +4634,8 @@
       }
 
       function makeImportFp(accountId, item) {
+        // Files with a unique transaction ID (e.g. PayPal) match exactly on it.
+        if (item.uid) return accountId + '|id|' + item.uid;
         return accountId + '|' + item.iso + '|' + Math.round(item.amount * 100) + '|' + window.JBCsv.norm(item.desc).slice(0, 40);
       }
 
@@ -4499,16 +4652,48 @@
         var dup = 0;
         var sum = 0;
         var currencyMismatch = 0;
+
+        // "Replace" mode: earlier imports into this account dated inside this file's date range are
+        // removed and the whole file is imported again (manually added transactions are kept).
+        var replaceMode = Boolean(c.replaceMode);
+        var replaced = [];
+        var replacedSum = 0;
+        var keepEdits = {};
+        var rangeStart = null, rangeEnd = null;
+        built.items.forEach(function (it) {
+          if (rangeStart === null || it.ts < rangeStart) rangeStart = it.ts;
+          if (rangeEnd === null || it.ts > rangeEnd) rangeEnd = it.ts;
+        });
+        var earlierInRange = state.transactions.filter(function (tx) {
+          var t = Number(tx.ts) || txTimestamp(tx);
+          return tx.accountId === acc.id && (tx.source === 'csv' || tx.importFp) && rangeStart !== null && t >= rangeStart && t <= rangeEnd;
+        });
+        if (replaceMode) {
+          replaced = earlierInRange;
+          replaced.forEach(function (tx) {
+            replacedSum += Number(tx.amount) || 0;
+            existing[tx.importFp] = 0;
+            // Remember categories/notes you changed by hand, to carry them over. A category the
+            // importer picked itself is not kept, so improved category rules apply on re-import.
+            if (tx.importFp) {
+              var handSet = tx.autoCategory ? tx.category !== tx.autoCategory : tx.category !== 'General';
+              keepEdits[tx.importFp] = { category: handSet ? tx.category : '', note: tx.note };
+            }
+          });
+        }
+
         built.items.forEach(function (it) {
           var fp = makeImportFp(acc.id, it);
           seen[fp] = (seen[fp] || 0) + 1;
           if (it.currency && /^[A-Z]{3}$/.test(it.currency) && it.currency !== acc.currency) currencyMismatch++;
-          if (seen[fp] <= (existing[fp] || 0)) {
+          if (!replaceMode && seen[fp] <= (existing[fp] || 0)) {
             dup++;
             return;
           }
           it.fp = fp;
-          it.category = autoCategory(it.desc, it.desc2, it.amount, it.bankCategory);
+          it.autoCategory = autoCategory(it.desc, it.desc2, it.amount, it.bankCategory);
+          it.category = keepEdits[fp] && keepEdits[fp].category && categoryExists(keepEdits[fp].category) ? keepEdits[fp].category : it.autoCategory;
+          it.note = keepEdits[fp] ? keepEdits[fp].note || '' : '';
           sum += it.amount;
           fresh.push(it);
         });
@@ -4531,7 +4716,13 @@
           skipped: built.skipped,
           sum: Math.round(sum * 100) / 100,
           latestBalance: latestBalance,
-          currencyMismatch: currencyMismatch
+          currencyMismatch: currencyMismatch,
+          replaceMode: replaceMode,
+          replaced: replaced,
+          replacedSum: Math.round(replacedSum * 100) / 100,
+          earlierInRange: earlierInRange.length,
+          rangeStart: rangeStart,
+          rangeEnd: rangeEnd
         };
       }
 
@@ -4592,7 +4783,7 @@
                 '<div>1. In your bank&rsquo;s app or online banking, open the account&rsquo;s transactions.</div>' +
                 '<div>2. Choose <b>Export</b> / <b>Download</b> / <b>Umsätze exportieren</b> and pick <b>CSV</b>.</div>' +
                 '<div>3. Save it to the Files app, then tap <b>Choose CSV File</b> above.</div>' +
-                '<div style="color:var(--muted);">Works with most banks (e.g. Sparkasse, DKB, ING, N26, Revolut, Monzo, Chase). Re-importing an overlapping period skips transactions that are already here.</div>' +
+                '<div style="color:var(--muted);">Works with most banks (e.g. Sparkasse, DKB, ING, N26, Revolut, Monzo, Chase). PayPal activity exports are supported too. Re-importing an overlapping period skips transactions that are already here, or you can choose to replace them with the newer file.</div>' +
               '</div>' +
             '</div>'
           );
@@ -4626,7 +4817,9 @@
               '</label>'
             : '<label style="display:flex;align-items:flex-start;gap:8px;font-size:11.5px;font-weight:700;">' +
                 '<input id="csv-addbal" type="checkbox" ' + (c.addToBalance ? 'checked' : '') + ' />' +
-                '<span>Add the imported total (' + (plan.sum >= 0 ? '+' : '') + escapeHtml(formatMoney(plan.sum, acc.currency)) + ') to the account balance</span>' +
+                '<span>' + (plan.replaceMode
+                  ? 'Adjust the account balance by the difference (' + ((plan.sum - plan.replacedSum) >= 0 ? '+' : '') + escapeHtml(formatMoney(plan.sum - plan.replacedSum, acc.currency)) + ')'
+                  : 'Add the imported total (' + (plan.sum >= 0 ? '+' : '') + escapeHtml(formatMoney(plan.sum, acc.currency)) + ') to the account balance') + '</span>' +
               '</label>';
 
           html = (
@@ -4639,9 +4832,31 @@
               (c.centsAuto && c.mapping.cents ? '<div style="font-size:11px;color:var(--success);font-weight:700;">&#10003; This file writes amounts in cents (63000 = 630.00), so they are divided by 100. Untick under Columns &amp; formats if that is wrong.</div>' : '') +
               (c.fromProfile ? '<div style="font-size:11px;color:var(--success);font-weight:700;">&#10003; Using the column settings you saved for this bank format.</div>' : '') +
 
+              (c.analysis.paypal
+                ? '<div style="padding:9px 11px;border-radius:12px;background:#ecfdf5;color:#065f46;font-size:11px;font-weight:700;line-height:1.45;">&#10003; PayPal file recognised. Using ' + c.analysis.paypal.kept + ' payments, refunds and money received. ' +
+                    c.analysis.paypal.internal + ' internal PayPal rows (bank/card top-ups, currency conversions, withdrawals) are left out so nothing is counted twice.' +
+                    (c.analysis.paypal.converted ? ' ' + c.analysis.paypal.converted + ' foreign-currency payments use the ' + escapeHtml(c.analysis.paypal.home) + ' amount you were charged.' : '') +
+                  '</div>'
+                : '') +
+              (plan.earlierInRange
+                ? '<div class="stack-sm" style="padding:9px 11px;border-radius:12px;background:var(--surface-2);font-size:11.5px;">' +
+                    '<div style="font-weight:800;">' + plan.earlierInRange + ' transaction' + (plan.earlierInRange === 1 ? ' was' : 's were') + ' imported into ' + escapeHtml(acc.name) + ' before for ' +
+                      escapeHtml(formatDateLabel(plan.rangeStart)) + ' – ' + escapeHtml(formatDateLabel(plan.rangeEnd)) + '</div>' +
+                    '<label style="display:flex;align-items:flex-start;gap:8px;font-weight:700;">' +
+                      '<input type="radio" name="csv-mode" id="csv-mode-keep" style="flex-shrink:0;margin-top:2px;" ' + (plan.replaceMode ? '' : 'checked') + ' />' +
+                      '<span>Keep them and add only new transactions</span>' +
+                    '</label>' +
+                    '<label style="display:flex;align-items:flex-start;gap:8px;font-weight:700;">' +
+                      '<input type="radio" name="csv-mode" id="csv-mode-replace" style="flex-shrink:0;margin-top:2px;" ' + (plan.replaceMode ? 'checked' : '') + ' />' +
+                      '<span>Replace them with this file (latest version wins). Transactions you added by hand are kept; categories you changed are carried over.</span>' +
+                    '</label>' +
+                  '</div>'
+                : '') +
               '<div class="row-between" style="flex-wrap:wrap;gap:6px;">' +
-                '<span class="tag-pill" style="background:#dcfce7;color:#166534;">' + plan.fresh.length + ' new</span>' +
-                '<span class="tag-pill" style="background:#e0f2fe;color:#075985;">' + plan.dup + ' already imported</span>' +
+                '<span class="tag-pill" style="background:#dcfce7;color:#166534;">' + plan.fresh.length + (plan.replaceMode ? ' to import' : ' new') + '</span>' +
+                (plan.replaceMode
+                  ? '<span class="tag-pill" style="background:#fef2f2;color:#991b1b;">' + plan.replaced.length + ' replaced</span>'
+                  : '<span class="tag-pill" style="background:#e0f2fe;color:#075985;">' + plan.dup + ' already imported</span>') +
                 '<span class="tag-pill" style="background:' + (plan.skipped ? '#fef3c7' : 'var(--surface-2)') + ';color:' + (plan.skipped ? '#92400e' : 'var(--muted)') + ';">' + plan.skipped + ' unreadable rows</span>' +
               '</div>' +
               (plan.currencyMismatch
@@ -4704,8 +4919,10 @@
 
               balanceOption +
 
-              '<button type="button" data-action="csv-apply" class="btn-success" ' + (plan.fresh.length ? '' : 'disabled') + '>' +
-                'Import ' + plan.fresh.length + ' Transaction' + (plan.fresh.length === 1 ? '' : 's') +
+              '<button type="button" data-action="csv-apply" class="' + (plan.replaceMode ? 'btn-primary' : 'btn-success') + '" ' + (plan.fresh.length ? '' : 'disabled') + '>' +
+                (plan.replaceMode
+                  ? 'Replace ' + plan.replaced.length + ' &amp; Import ' + plan.fresh.length
+                  : 'Import ' + plan.fresh.length + ' Transaction' + (plan.fresh.length === 1 ? '' : 's')) +
               '</button>' +
             '</div>'
           );
@@ -4723,6 +4940,12 @@
           showToast('Nothing new to import.', 'info');
           return;
         }
+        if (plan.replaceMode && plan.replaced.length) {
+          var gone = {};
+          plan.replaced.forEach(function (tx) { gone[tx.id] = true; });
+          state.transactions = state.transactions.filter(function (tx) { return !gone[tx.id]; });
+          state.selectedTxIds = state.selectedTxIds.filter(function (id) { return !gone[id]; });
+        }
         var stamp = Date.now();
         plan.fresh.forEach(function (it, i) {
           state.transactions.push({
@@ -4735,10 +4958,11 @@
             amount: it.amount,
             currency: acc.currency,
             date: formatDateLabel(it.ts),
-            time: '',
-            note: '',
+            time: it.time || '',
+            note: it.note || '',
             ts: it.ts,
             importFp: it.fp,
+            autoCategory: it.autoCategory,
             source: 'csv'
           });
         });
@@ -4746,7 +4970,7 @@
         if (ui.csv.mapping.balance >= 0 && plan.latestBalance !== null && ui.csv.useBalanceCol) {
           acc.balance = Math.round(plan.latestBalance * 100) / 100;
         } else if (ui.csv.addToBalance) {
-          acc.balance = Math.round((acc.balance + plan.sum) * 100) / 100;
+          acc.balance = Math.round((acc.balance + plan.sum - (plan.replaceMode ? plan.replacedSum : 0)) * 100) / 100;
         }
 
         var saved = {};
@@ -4755,13 +4979,15 @@
 
         sortTransactions();
         state.selectedTxIds = [];
-        state.filters = { search: '', accountId: acc.id, category: 'ALL', txType: 'ALL' };
+        state.filters = { search: '', accountId: acc.id, category: 'ALL', txType: 'ALL', sort: (state.filters && state.filters.sort) || 'date_desc' };
         state.activeTab = 'activity';
         ui.csv = null;
         saveState();
         closeAllModals();
         render();
-        showToast('Imported ' + plan.fresh.length + ' transactions into ' + acc.name, 'success');
+        showToast(plan.replaceMode && plan.replaced.length
+          ? 'Replaced ' + plan.replaced.length + ' earlier imports with ' + plan.fresh.length + ' from this file'
+          : 'Imported ' + plan.fresh.length + ' transactions into ' + acc.name, 'success');
       }
 
       // =========================================================================
@@ -5585,6 +5811,12 @@
               render();
               break;
 
+            case 'reset-ledger-sort':
+              state.filters.sort = 'date_desc';
+              saveState();
+              render();
+              break;
+
             case 'set-tx-type-filter':
               state.filters.txType = el.dataset.txType || 'ALL';
               saveState();
@@ -5998,6 +6230,11 @@
             renderCsvImportModal();
             return;
           }
+          if (ui.csv && (el.id === 'csv-mode-keep' || el.id === 'csv-mode-replace')) {
+            ui.csv.replaceMode = el.id === 'csv-mode-replace';
+            renderCsvImportModal();
+            return;
+          }
           if (ui.csv && (el.id === 'csv-datefmt' || el.id === 'csv-decimal' || el.id === 'csv-flip' || el.id === 'csv-cents' || el.id === 'csv-usebal' || el.id === 'csv-addbal')) {
             if (el.id === 'csv-datefmt') ui.csv.mapping.dateFormat = el.value;
             if (el.id === 'csv-decimal') ui.csv.mapping.decimal = el.value;
@@ -6073,6 +6310,10 @@
             }
           } else if (el.id === 'act-acc-filter') {
             state.filters.accountId = el.value;
+            saveState();
+            render();
+          } else if (el.id === 'act-sort') {
+            state.filters.sort = LEDGER_SORT_KEYS.indexOf(el.value) >= 0 ? el.value : 'date_desc';
             saveState();
             render();
           } else if (el.id === 'act-cat-filter') {

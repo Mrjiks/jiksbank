@@ -67,6 +67,16 @@ In the **Activity** tab, tap **Dashboard** (next to **Ledger**) to see charts of
 
 Under **Chart categories** you can pick one or more categories (for example Groceries + Dining) to chart only those. Tap **All** or **Show all** to go back. Transfers between your own accounts are left out of income and spending.
 
+### PayPal and re-importing
+
+**PayPal:** in PayPal, go to Activity → Statements → Activity download (CSV) and import the file like a bank CSV. JiksBank recognises it and keeps only the real payments, refunds and money received. It leaves out PayPal's internal rows (bank or card top-ups, currency conversions, withdrawals), so nothing is counted twice. Foreign-currency payments use the euro amount you were charged.
+
+Payments are sorted into categories automatically: Shopping (e.g. Vinted, Temu, Amazon), Education (e.g. Udemy), Friends & Family (money sent to or received from people), phone top-ups under Utilities, and app subscriptions. Repayments of PayPal Pay Later count as Transfer, because the purchase itself was already counted.
+
+**Re-importing:** when a file covers dates you imported before, you choose what happens:
+- **Keep them and add only new transactions** (the default).
+- **Replace them with this file:** earlier imports into that account for those dates are swapped for the newer file. Transactions you added by hand stay, and categories you changed are carried over.
+
 ## 4. Scan invoices and receipts
 
 In **Add Tx**, tap **Scan QR / barcode** (camera) or **From photo** (a picture or screenshot).
