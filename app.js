@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.9.2'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.10.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -631,6 +631,12 @@
         extRecCat: '',
         extRecKey: '',
         recipientSearch: '',
+        payerSearch: '',
+        payerKey: '',
+        payerName: '',
+        payerIban: '',
+        payerCat: '',
+        payerRef: '',
         transferAmount: '',
         transferMemo: '',
 
@@ -2534,13 +2540,19 @@
         return window.JBCsv.norm(name).replace(/[^a-z0-9&]+/g, ' ').trim();
       }
 
-      function getLedgerRecipients() {
+      // Your own simulated top-ups are not "people who paid you".
+      var OWN_TOPUP_RE = /^(deposit\b|card top-up|mobile check|[\w ]+ top-up \()/i;
+
+      function getLedgerRecipients(dir) {
+        var incoming = dir === 'in';
         var byKey = {};
         var list = [];
         state.transactions.forEach(function (tx) {
-          if (!(Number(tx.amount) < 0)) return;
+          var amt = Number(tx.amount);
+          if (incoming ? !(amt > 0) : !(amt < 0)) return;
           if (tx.subtitle === 'Internal Account Transfer') return;
-          var name = String(tx.title || '').replace(/^Transfer to\s+/i, '').replace(/\s+/g, ' ').trim();
+          if (incoming && OWN_TOPUP_RE.test(String(tx.title || ''))) return;
+          var name = String(tx.title || '').replace(incoming ? /^(Transfer from|Bank credit from)\s+/i : /^Transfer to\s+/i, '').replace(/\s+/g, ' ').trim();
           var key = recipientKey(name);
           if (!key) return;
           var t = Number(tx.ts) || txTimestamp(tx) || 0;
@@ -2571,28 +2583,36 @@
         return list.sort(function (a, b) { return (b.lastTs - a.lastTs) || (b.count - a.count); });
       }
 
-      function renderRecipientList() {
-        var all = getLedgerRecipients();
-        var q = recipientKey(ui.recipientSearch || '');
+      function renderPayerList() { return renderRecipientList('in'); }
+
+      function renderRecipientList(dir) {
+        var incoming = dir === 'in';
+        var search = incoming ? ui.payerSearch : ui.recipientSearch;
+        var pickedKey = incoming ? ui.payerKey : ui.extRecKey;
+        var all = getLedgerRecipients(dir);
+        var q = recipientKey(search || '');
         var hits = q
           ? all.filter(function (r) { return r.key.indexOf(q) >= 0 || (r.iban && r.iban.toLowerCase().indexOf(q.replace(/\s/g, '')) >= 0); })
           : all;
         if (!all.length) {
-          return '<p style="font-size:11.5px;color:var(--muted);">No recipients in your ledger yet. Import a bank or PayPal CSV first, or type a new recipient below.</p>';
+          return incoming
+            ? '<p style="font-size:11.5px;color:var(--muted);">Nobody has paid you in your ledger yet. Import a bank or PayPal CSV first, or type a payer below.</p>'
+            : '<p style="font-size:11.5px;color:var(--muted);">No recipients in your ledger yet. Import a bank or PayPal CSV first, or type a new recipient below.</p>';
         }
         if (!hits.length) {
-          return '<p style="font-size:11.5px;color:var(--muted);">No previous recipient matches &ldquo;' + escapeHtml(ui.recipientSearch) + '&rdquo;. Type the details below to pay someone new.</p>';
+          return '<p style="font-size:11.5px;color:var(--muted);">No previous ' + (incoming ? 'payer' : 'recipient') + ' matches &ldquo;' + escapeHtml(search) + '&rdquo;. Type the details below' + (incoming ? ' for someone new.' : ' to pay someone new.') + '</p>';
         }
         var shown = hits.slice(0, 6);
         return shown.map(function (r) {
           var st = getCategoryStyle(r.category);
-          var sel = ui.extRecKey === r.key;
+          var sel = pickedKey === r.key;
           return (
-            '<button type="button" data-action="pick-recipient" data-key="' + escapeHtml(r.key) + '" class="recipient-row' + (sel ? ' is-selected' : '') + '">' +
+            '<button type="button" data-action="' + (incoming ? 'pick-payer' : 'pick-recipient') + '" data-key="' + escapeHtml(r.key) + '" class="recipient-row' + (sel ? ' is-selected' : '') + '">' +
               '<span class="cat-badge-icon" style="width:30px;height:30px;background:' + st.bg + ';color:' + st.text + ';">' + escapeHtml(st.icon) + '</span>' +
               '<span class="recipient-main">' +
                 '<span class="recipient-name">' + escapeHtml(r.name) + '</span>' +
-                '<span class="recipient-meta">' + r.count + ' payment' + (r.count === 1 ? '' : 's') + ' &bull; last ' +
+                '<span class="recipient-meta">' + r.count + (incoming ? ' credit' : ' payment') + (r.count === 1 ? '' : 's') + ' &bull; last ' +
+                  (incoming ? '+' : '') +
                   escapeHtml(formatMoney(r.lastAmount, r.currency)) + ' on ' + escapeHtml(r.lastTs > 0 ? formatDateLabel(r.lastTs) : '–') +
                   (r.iban ? ' &bull; ' + escapeHtml(r.iban.slice(0, 4)) + '…' + escapeHtml(r.iban.slice(-4)) : '') +
                 '</span>' +
@@ -2608,6 +2628,18 @@
         var labels = [];
         state.categories.forEach(function (c) { if (c.type !== 'credit' && labels.indexOf(c.label) < 0) labels.push(c.label); });
         ['General', 'Transfer'].forEach(function (l) { if (labels.indexOf(l) < 0) labels.push(l); });
+        if (selected && labels.indexOf(selected) < 0) labels.push(selected);
+        return labels.map(function (l) {
+          var st = getCategoryStyle(l);
+          return '<option value="' + escapeHtml(l) + '" ' + (l === selected ? 'selected' : '') + '>' + escapeHtml(st.icon + ' ' + l) + '</option>';
+        }).join('');
+      }
+
+      function creditCategoryOptions(selected) {
+        var labels = [];
+        state.categories.forEach(function (c) { if (c.type !== 'debit' && labels.indexOf(c.label) < 0) labels.push(c.label); });
+        ['Deposit', 'Transfer', 'General'].forEach(function (l) { if (labels.indexOf(l) < 0) labels.push(l); });
+        if (categoryExists('Friends & Family') && labels.indexOf('Friends & Family') < 0) labels.push('Friends & Family');
         if (selected && labels.indexOf(selected) < 0) labels.push(selected);
         return labels.map(function (l) {
           var st = getCategoryStyle(l);
@@ -3840,7 +3872,23 @@
           ui.depositProviderId = providerId;
         }
         ui.depositOneTimeHandle = '';
+        ui.payerSearch = '';
+        ui.payerKey = '';
+        ui.payerName = '';
+        ui.payerIban = '';
+        ui.payerCat = '';
+        ui.payerRef = '';
         renderDepositModal();
+      }
+
+      function capturePayerInputs() {
+        var map = { 'dep-payer-name': 'payerName', 'dep-payer-cat': 'payerCat', 'dep-payer-ref': 'payerRef', 'dep-amount': 'depositAmount' };
+        Object.keys(map).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) ui[map[id]] = el.value;
+        });
+        var ib = document.getElementById('dep-payer-iban');
+        if (ib) ui.payerIban = ib.value.replace(/\s+/g, '');
       }
 
       function renderDepositModal() {
@@ -3859,9 +3907,37 @@
         var methodHtml = '';
 
         if (m === 'bank') {
+          var payerCount = getLedgerRecipients('in').length;
           methodHtml = (
+            '<div class="stack-sm">' +
+              '<label class="field-label" for="dep-payer-search" style="margin-bottom:0;">Receive from someone in your ledger</label>' +
+              '<input id="dep-payer-search" type="search" autocomplete="off" value="' + escapeHtml(ui.payerSearch) + '" placeholder="Search ' + payerCount + ' previous payer' + (payerCount === 1 ? '' : 's') + '…" />' +
+              '<div id="dep-payer-list" class="stack-sm" style="gap:6px;">' + renderPayerList() + '</div>' +
+            '</div>' +
+            '<div class="grid-2">' +
+              '<div>' +
+                '<label class="field-label" for="dep-payer-name">Payer Name</label>' +
+                '<input id="dep-payer-name" type="text" value="' + escapeHtml(ui.payerName) + '" placeholder="Leave empty for own top-up" />' +
+              '</div>' +
+              '<div>' +
+                '<label class="field-label" for="dep-payer-cat">Category</label>' +
+                '<select id="dep-payer-cat">' + creditCategoryOptions(ui.payerCat || 'Deposit') + '</select>' +
+              '</div>' +
+            '</div>' +
             '<div>' +
-              '<label class="field-label">External Bank</label>' +
+              '<label class="field-label" for="dep-payer-iban">Payer IBAN (Optional)</label>' +
+              '<div style="display:flex;gap:6px;">' +
+                '<input id="dep-payer-iban" type="text" class="mono" style="flex:1;min-width:0;" value="' + escapeHtml(ui.payerIban ? formatIban(ui.payerIban) : '') + '" placeholder="e.g., DE89 5005 0000 0099 8877 66" />' +
+                '<button type="button" data-action="fake-iban" data-target="dep-payer-iban" class="btn-soft" style="flex-shrink:0;font-size:11px;padding:6px 10px;" title="Fill in a made-up IBAN">&#127922; Fake IBAN</button>' +
+              '</div>' +
+            '</div>' +
+            '<div>' +
+              '<label class="field-label" for="dep-payer-ref">Reference (Optional)</label>' +
+              '<input id="dep-payer-ref" type="text" value="' + escapeHtml(ui.payerRef) + '" placeholder="e.g., Salary December, rent share" />' +
+            '</div>' +
+            '<div class="sim-note">&#9432; This records an incoming bank credit in JiksBank and raises the balance. No real money moves.</div>' +
+            '<div>' +
+              '<label class="field-label">' + (ui.payerName ? 'Paying Bank (Optional)' : 'External Bank') + '</label>' +
               '<select id="dep-bank-select">' +
                 '<option value="Chase Checking •••• 1904" ' + (!ui.depositCustomBank ? 'selected' : '') + '>Chase Checking •••• 1904</option>' +
                 '<option value="Deutsche Bank Giro •••• 7721">Deutsche Bank Giro •••• 7721</option>' +
@@ -6125,8 +6201,7 @@
               break;
 
             case 'set-dep-method': {
-              var depAmt = document.getElementById('dep-amount');
-              if (depAmt) ui.depositAmount = depAmt.value;
+              capturePayerInputs();
               ui.depositMethod = el.dataset.method;
               renderDepositModal();
               break;
@@ -6161,11 +6236,33 @@
             }
 
             case 'fake-iban': {
-              var ibanEl = document.getElementById('tr-rec-iban');
+              var ibanTarget = el.dataset.target || 'tr-rec-iban';
+              var ibanEl = document.getElementById(ibanTarget);
               if (!ibanEl) break;
               var fake = makeFakeIban();
-              ui.extRecIban = fake;
+              if (ibanTarget === 'dep-payer-iban') ui.payerIban = fake; else ui.extRecIban = fake;
               ibanEl.value = formatIban(fake);
+              break;
+            }
+
+            case 'pick-payer': {
+              capturePayerInputs();
+              var payer = getLedgerRecipients('in').find(function (r) { return r.key === el.dataset.key; });
+              if (!payer) break;
+              if (ui.payerKey === payer.key) {
+                ui.payerKey = ''; ui.payerName = ''; ui.payerIban = ''; ui.payerCat = '';
+                renderDepositModal();
+                break;
+              }
+              ui.payerKey = payer.key;
+              ui.payerName = payer.name;
+              ui.payerIban = payer.iban || '';
+              ui.payerCat = categoryExists(payer.category) ? payer.category : 'Deposit';
+              if (state.accounts.some(function (a) { return a.id === payer.accountId; })) ui.depositAccountId = payer.accountId;
+              ui.depositAmount = payer.lastAmount.toFixed(2);
+              renderDepositModal();
+              var depAmtEl = document.getElementById('dep-amount');
+              if (depAmtEl) { depAmtEl.focus(); depAmtEl.select(); }
               break;
             }
 
@@ -6430,6 +6527,21 @@
             ui.extRecIban = el.value.replace(/\s+/g, '');
           } else if (el.id === 'dep-amount') {
             ui.depositAmount = el.value;
+          } else if (el.id === 'dep-payer-search') {
+            ui.payerSearch = el.value;
+            var pl = document.getElementById('dep-payer-list');
+            if (pl) pl.innerHTML = renderPayerList();
+          } else if (el.id === 'dep-payer-name') {
+            ui.payerName = el.value;
+            if (ui.payerKey && recipientKey(el.value) !== ui.payerKey) {
+              ui.payerKey = '';
+              var pl2 = document.getElementById('dep-payer-list');
+              if (pl2) pl2.innerHTML = renderPayerList();
+            }
+          } else if (el.id === 'dep-payer-iban') {
+            ui.payerIban = el.value.replace(/\s+/g, '');
+          } else if (el.id === 'dep-payer-ref') {
+            ui.payerRef = el.value;
           } else if (el.id === 'dep-wallet-handle') {
             ui.depositOneTimeHandle = el.value;
           } else if (el.id === 'sim-merchant') {
@@ -6793,8 +6905,24 @@
             var title = 'Deposit';
             var subtitle = 'Account Top-Up';
             var note = 'Simulated deposit';
+            var depCategory = 'Deposit';
+            var payerName = ui.depositMethod === 'bank' ? (document.getElementById('dep-payer-name').value || '').replace(/\s+/g, ' ').trim() : '';
 
-            if (ui.depositMethod === 'bank') {
+            if (payerName) {
+              var payerIban = (document.getElementById('dep-payer-iban').value || '').replace(/\s+/g, '').toUpperCase();
+              if (payerIban && /^[A-Z]{2}\d{2}/.test(payerIban) && (payerIban.length < 15 || payerIban.length > 34)) {
+                showToast('That IBAN looks incomplete. Check it or leave it empty.', 'error');
+                return;
+              }
+              var catSel = document.getElementById('dep-payer-cat').value;
+              depCategory = categoryExists(catSel) ? catSel : 'Deposit';
+              var pBankSel = document.getElementById('dep-bank-select').value;
+              var pCustom = (document.getElementById('dep-custom-bank').value || '').trim();
+              var pBank = pBankSel === 'CUSTOM' ? pCustom : '';
+              title = payerName;
+              subtitle = 'Bank credit' + (payerIban ? ' • ' + formatIban(payerIban) : (pBank ? ' • ' + pBank : ''));
+              note = (document.getElementById('dep-payer-ref').value || '').trim();
+            } else if (ui.depositMethod === 'bank') {
               var bankSel = document.getElementById('dep-bank-select').value;
               var customBank = (document.getElementById('dep-custom-bank').value || '').trim();
               var bankName = bankSel === 'CUSTOM' ? (customBank || 'Custom External Bank') : bankSel;
@@ -6843,7 +6971,8 @@
               accountId: depAcc.id,
               title: title,
               subtitle: subtitle,
-              category: 'Deposit',
+              category: depCategory,
+              ts: todayTs(),
               status: 'Completed',
               amount: depAmt,
               currency: depAcc.currency,
@@ -6852,11 +6981,15 @@
               note: note
             });
 
+            sortTransactions();
             ui.depositAmount = '';
+            ui.payerKey = ''; ui.payerName = ''; ui.payerIban = ''; ui.payerCat = ''; ui.payerRef = ''; ui.payerSearch = '';
             saveState();
             closeAllModals();
             render();
-            showToast('Deposited ' + formatMoney(depAmt, depAcc.currency) + ' into ' + depAcc.name);
+            showToast(payerName
+              ? 'Received ' + formatMoney(depAmt, depAcc.currency) + ' from ' + payerName + ' into ' + depAcc.name
+              : 'Deposited ' + formatMoney(depAmt, depAcc.currency) + ' into ' + depAcc.name);
           }
 
           else if (form.id === 'transfer-form') {
