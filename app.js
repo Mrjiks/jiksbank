@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.10.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.10.1'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -4053,6 +4053,7 @@
                     return '<button type="button" data-action="fill-amount" data-target="dep-amount" data-amount="' + amt + '" class="preset-btn mono">+' + amt + '</button>';
                   }).join('') +
                 '</div>' +
+                '<div id="dep-bal-preview" class="tr-bal" aria-live="polite"></div>' +
               '</div>' +
 
               methodHtml +
@@ -4061,6 +4062,7 @@
             '</form>' +
           '</div>'
         ));
+        syncDepositBalancePreview();
       }
 
       function openAddCardModal(returnTo) {
@@ -5740,6 +5742,29 @@
         if (btn) btn.disabled = Boolean(short || fromAcc.frozen);
       }
 
+      /** Live "balance after this deposit" line under the deposit amount. */
+      function syncDepositBalancePreview() {
+        var box = document.getElementById('dep-bal-preview');
+        var sel = document.getElementById('dep-acc-select');
+        if (!box || !sel) return;
+        var acc = state.accounts.find(function (a) { return a.id === sel.value; });
+        if (!acc) { box.innerHTML = ''; return; }
+        var amtEl = document.getElementById('dep-amount');
+        var amt = parseFloat(amtEl ? String(amtEl.value).replace(',', '.') : '');
+        var has = isFinite(amt) && amt > 0;
+        var hide = state.hideBalances;
+        var money = function (v) { return hide ? '&bull;&bull;&bull;&bull;&bull;' : escapeHtml(formatMoney(v, acc.currency)); };
+        var after = Math.round((acc.balance + (has ? amt : 0)) * 100) / 100;
+        var html = '<div class="tr-bal-row"><span>' + escapeHtml(acc.name) + '</span><span class="mono">' + (has
+          ? money(acc.balance) + ' <span class="tr-bal-arrow">&rarr;</span> <b class="tr-bal-up">' + money(after) + '</b>'
+          : '<b>' + money(acc.balance) + '</b> now') + '</span></div>';
+        if (acc.frozen) html += '<div class="tr-bal-msg">&#10052;&#65039; ' + escapeHtml(acc.name) + ' is frozen &mdash; unfreeze it to receive money.</div>';
+        box.className = 'tr-bal' + (acc.frozen ? ' is-short' : '');
+        box.innerHTML = html;
+        var btn = document.querySelector('#deposit-form button[type="submit"]');
+        if (btn) btn.disabled = Boolean(acc.frozen);
+      }
+
       function syncTransferFxPreview() {
         var fromSel = document.getElementById('tr-from-acc');
         var toSel = document.getElementById('tr-to-acc');
@@ -6226,7 +6251,10 @@
               var inp = document.getElementById(el.dataset.target);
               if (inp) {
                 inp.value = el.dataset.amount;
-                if (el.dataset.target === 'dep-amount') ui.depositAmount = el.dataset.amount;
+                if (el.dataset.target === 'dep-amount') {
+                  ui.depositAmount = el.dataset.amount;
+                  syncDepositBalancePreview();
+                }
                 if (el.dataset.target === 'tr-amount') {
                   ui.transferAmount = el.dataset.amount;
                   syncTransferFxPreview();
@@ -6527,6 +6555,7 @@
             ui.extRecIban = el.value.replace(/\s+/g, '');
           } else if (el.id === 'dep-amount') {
             ui.depositAmount = el.value;
+            syncDepositBalancePreview();
           } else if (el.id === 'dep-payer-search') {
             ui.payerSearch = el.value;
             var pl = document.getElementById('dep-payer-list');
@@ -6682,6 +6711,7 @@
             syncTransferFxPreview();
           } else if (el.id === 'dep-acc-select') {
             ui.depositAccountId = el.value;
+            syncDepositBalancePreview();
             var acc = state.accounts.find(function (a) { return a.id === el.value; });
             if (acc) {
               var cTag = document.getElementById('dep-curr-tag');
