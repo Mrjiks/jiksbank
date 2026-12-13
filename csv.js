@@ -353,6 +353,13 @@
       });
     }
 
+    var paypal = headerIndex >= 0 ? paypalTransform(headers, dataRows) : null;
+    if (paypal) {
+      headers = paypal.headers;
+      dataRows = paypal.rows;
+      guess = paypal.guess;
+    }
+
     var sample = dataRows.slice(0, 60);
     var dateSamples = guess.date >= 0 ? sample.map(function (r) { return r[guess.date]; }) : [];
     var moneyCols = [guess.amount, guess.debit, guess.credit, guess.balance].filter(function (x) { return x >= 0; });
@@ -368,7 +375,83 @@
       dateFormat: detectDateFormat(dateSamples),
       decimal: detectDecimal(moneySamples, parsed.delimiter),
       centsLikely: looksLikeCents(dataRows, moneyCols),
-      signature: headers.map(norm).join('|')
+      signature: (paypal ? 'paypal|' : '') + headers.map(norm).join('|'),
+      paypal: paypal ? paypal.info : null
+    };
+  }
+
+  /**
+   * PayPal activity exports list every internal step of a payment: the purchase itself, the bank or
+   * card top-up that paid for it, currency conversions, and withdrawals to the bank. Only rows with a
+   * counterparty (Name) are real money events; the rest would double-count. This keeps those, uses
+   * the Net amount (after fees), takes the home-currency amount from the matching conversion row for
+   * foreign-currency payments, and gives each row PayPal's Transaction ID for exact re-import matching.
+   */
+  function paypalTransform(headers, rows) {
+    var h = {};
+    headers.forEach(function (name, idx) { h[norm(name)] = idx; });
+    var need = ['date', 'name', 'description', 'currency', 'gross', 'net', 'balance', 'transaction id', 'reference txn id'];
+    for (var i = 0; i < need.length; i++) if (h[need[i]] === undefined) return null;
+    function get(r, key) { var idx = h[key]; return idx !== undefined && idx < r.length ? String(r[idx]).trim() : ''; }
+    function num(v) { var n = parseAmount(v, v.indexOf(',') > v.indexOf('.') ? ',' : '.'); return isFinite(n) ? n : 0; }
+
+    // Home currency = the one most rows are in.
+    var curCount = {};
+    rows.forEach(function (r) { var c = get(r, 'currency').toUpperCase(); if (c) curCount[c] = (curCount[c] || 0) + 1; });
+    var home = Object.keys(curCount).sort(function (a, b) { return curCount[b] - curCount[a]; })[0] || '';
+
+    // Rows that belong to each payment (its own row plus funding/conversion rows that reference it).
+    var groups = {};
+    rows.forEach(function (r, idx) {
+      [get(r, 'transaction id'), get(r, 'reference txn id')].forEach(function (id) {
+        if (!id) return;
+        (groups[id] = groups[id] || []).push(idx);
+      });
+    });
+
+    var out = [];
+    var info = { home: home, kept: 0, internal: 0, converted: 0, foreignLeft: 0 };
+    rows.forEach(function (r) {
+      var name = get(r, 'name');
+      if (!name) { info.internal++; return; }
+      var id = get(r, 'transaction id');
+      var cur = get(r, 'currency').toUpperCase();
+      var amount = num(get(r, 'net'));
+      var related = (groups[id] || []).map(function (k) { return rows[k]; });
+      if (cur && home && cur !== home) {
+        var conv = related.filter(function (x) {
+          return x !== r && get(x, 'currency').toUpperCase() === home && /conversion/i.test(get(x, 'description'));
+        });
+        if (conv.length) {
+          amount = conv.reduce(function (s, x) { return s + num(get(x, 'net') || get(x, 'gross')); }, 0);
+          cur = home;
+          info.converted++;
+        } else {
+          info.foreignLeft++;
+        }
+      }
+      // PayPal balance once this payment's funding has settled (last related row in the home currency).
+      var bal = '';
+      for (var k = related.length - 1; k >= 0; k--) {
+        if (get(related[k], 'currency').toUpperCase() === home) { bal = get(related[k], 'balance'); break; }
+      }
+      info.kept++;
+      out.push([
+        get(r, 'date'),
+        name,
+        get(r, 'description') + (h['invoice id'] !== undefined && get(r, 'invoice id') ? ' · Invoice ' + get(r, 'invoice id') : ''),
+        (Math.round(amount * 100) / 100).toFixed(2),
+        cur,
+        bal,
+        id,
+        h.time !== undefined ? get(r, 'time') : ''
+      ]);
+    });
+    return {
+      headers: ['Date', 'Name', 'Type', 'Amount', 'Currency', 'Balance', 'Transaction ID', 'Time'],
+      rows: out,
+      guess: { date: 0, desc: 1, desc2: 2, amount: 3, currency: 4, balance: 5, uid: 6, time: 7, debit: -1, credit: -1, descCredit: -1, category: -1 },
+      info: info
     };
   }
 
@@ -437,13 +520,16 @@
         desc2: desc2.replace(/\s+/g, ' ').trim(),
         balance: isFinite(bal) ? bal : null,
         currency: mapping.currency >= 0 ? String(cell(r, mapping.currency)).toUpperCase().trim() : '',
-        bankCategory: mapping.category >= 0 ? cell(r, mapping.category) : ''
+        bankCategory: mapping.category >= 0 ? cell(r, mapping.category) : '',
+        uid: mapping.uid >= 0 ? String(cell(r, mapping.uid)).trim() : '',
+        time: mapping.time >= 0 ? String(cell(r, mapping.time)).trim().slice(0, 5) : ''
       });
     });
     return { items: items, skipped: skipped };
   }
 
   var api = {
+    build: '13.8.1', // bump when this file changes; app.js checks it (FILE_MIN_BUILDS)
     decode: decode,
     parse: parse,
     analyze: analyze,

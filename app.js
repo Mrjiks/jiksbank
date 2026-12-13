@@ -5,7 +5,40 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.8.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.8.1'; // keep in step with CACHE_VERSION in sw.js
+
+      // Each helper file reports its build. If one on the server is older than this app.js
+      // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
+      var FILE_MIN_BUILDS = [
+        { file: 'csv.js', global: 'JBCsv', min: '13.8.1', what: 'bank and PayPal CSV import' },
+        { file: 'scan.js', global: 'JBScan', min: '13.8.1', what: 'QR / barcode scanning' },
+        { file: 'theme.js', global: 'JBTheme', min: '13.8.1', what: 'light / dark appearance' }
+      ];
+
+      function compareBuild(a, b) {
+        var pa = String(a || '0').split('.'), pb = String(b || '0').split('.');
+        for (var i = 0; i < 3; i++) {
+          var d = (Number(pa[i]) || 0) - (Number(pb[i]) || 0);
+          if (d) return d;
+        }
+        return 0;
+      }
+
+      /** Files that are missing or older than this version of app.js needs. */
+      function outdatedFiles() {
+        return FILE_MIN_BUILDS.filter(function (f) {
+          var mod = window[f.global];
+          return !mod || compareBuild(mod.build, f.min) < 0;
+        });
+      }
+
+      function outdatedFilesNotice() {
+        var list = outdatedFiles();
+        if (!list.length) return '';
+        return '<div class="file-outdated">&#9888;&#65039; <b>Part of the app is out of date</b>, so ' +
+          list.map(function (f) { return escapeHtml(f.what); }).join(' and ') + ' may not work correctly. ' +
+          'Upload <b>' + list.map(function (f) { return escapeHtml(f.file); }).join(', ') + '</b> (and sw.js) from the JiksBankPWA folder to GitHub, then reopen the app.</div>';
+      }
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -4293,6 +4326,7 @@
                 (state.isDemo ? 'Clear Demo Data &amp; Track My Real Accounts' : 'Clear All Data &amp; Start Fresh (keep passcode)') +
               '</button>' +
               '<button type="button" data-action="erase-device" class="btn-soft" style="width:100%;padding:11px;background:#fef2f2;color:var(--danger);border:1px solid #fecaca;">Erase Everything on This Device</button>' +
+              outdatedFilesNotice() +
               '<div style="text-align:center;font-size:11px;color:var(--muted);">JiksBank version ' + APP_BUILD + '</div>' +
               '<div style="font-size:10.5px;color:var(--muted);text-align:center;">JiksBank v' + APP_VERSION + ' &bull; Your data never leaves this device</div>' +
             '</div>' +
@@ -4763,7 +4797,8 @@
           '<div>' +
             '<label class="field-label" for="csv-acc">Import into account</label>' +
             '<select id="csv-acc">' + accOpts + '</select>' +
-          '</div>'
+          '</div>' +
+          outdatedFilesNotice()
         );
 
         var html;

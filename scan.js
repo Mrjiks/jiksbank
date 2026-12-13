@@ -706,7 +706,7 @@
     });
   }
 
-  var api = { interpret: interpret, parseReceiptText: parseReceiptText, decodeFile: decodeFile, startCamera: startCamera, loadLib: loadLib };
+  var api = { build: '13.8.1', interpret: interpret, parseReceiptText: parseReceiptText, decodeFile: decodeFile, startCamera: startCamera, loadLib: loadLib };
   root.JBScan = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
