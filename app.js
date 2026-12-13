@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.9.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.9.1'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -2515,6 +2515,21 @@
         return String(iban || '').replace(/\s+/g, '').replace(/(.{4})/g, '$1 ').trim();
       }
 
+      /** A made-up German IBAN with correct check digits (passes IBAN validation, belongs to nobody known). */
+      function makeFakeIban() {
+        var digits = new Uint8Array(18);
+        crypto.getRandomValues(digits);
+        var bban = Array.prototype.map.call(digits, function (d) { return String(d % 10); }).join('');
+        if (bban[0] === '0') bban = '1' + bban.slice(1); // bank codes never start with 0
+        // Check digits: move "DE00" to the end, letters to numbers (D=13, E=14), 98 - (value mod 97).
+        var rearranged = bban + '131400';
+        var rem = 0;
+        for (var i = 0; i < rearranged.length; i++) rem = (rem * 10 + Number(rearranged[i])) % 97;
+        var check = String(98 - rem);
+        if (check.length < 2) check = '0' + check;
+        return 'DE' + check + bban;
+      }
+
       function recipientKey(name) {
         return window.JBCsv.norm(name).replace(/[^a-z0-9&]+/g, ' ').trim();
       }
@@ -2668,7 +2683,10 @@
             '</div>' +
             '<div>' +
               '<label class="field-label">Recipient IBAN / Account Number (Optional)</label>' +
-              '<input id="tr-rec-iban" type="text" class="mono" value="' + escapeHtml(ui.extRecIban ? formatIban(ui.extRecIban) : '') + '" placeholder="e.g., DE89 5005 0000 0099 8877 66" />' +
+              '<div style="display:flex;gap:6px;">' +
+                '<input id="tr-rec-iban" type="text" class="mono" style="flex:1;min-width:0;" value="' + escapeHtml(ui.extRecIban ? formatIban(ui.extRecIban) : '') + '" placeholder="e.g., DE89 5005 0000 0099 8877 66" />' +
+                '<button type="button" data-action="fake-iban" class="btn-soft" style="flex-shrink:0;font-size:11px;padding:6px 10px;" title="Fill in a made-up IBAN">&#127922; Fake IBAN</button>' +
+              '</div>' +
             '</div>' +
             '<div class="sim-note">&#9432; This records the transfer in JiksBank and lowers the account balance. It does not send real money.</div>'
           );
@@ -6093,6 +6111,15 @@
                   syncTransferFxPreview();
                 }
               }
+              break;
+            }
+
+            case 'fake-iban': {
+              var ibanEl = document.getElementById('tr-rec-iban');
+              if (!ibanEl) break;
+              var fake = makeFakeIban();
+              ui.extRecIban = fake;
+              ibanEl.value = formatIban(fake);
               break;
             }
 
