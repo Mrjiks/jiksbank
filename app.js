@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.9.1'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.9.2'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -2749,6 +2749,7 @@
                     return '<button type="button" data-action="fill-amount" data-target="tr-amount" data-amount="' + amt + '" class="preset-btn mono">' + amt + '</button>';
                   }).join('') +
                 '</div>' +
+                '<div id="tr-bal-preview" class="tr-bal" aria-live="polite"></div>' +
               '</div>' +
               '<div>' +
                 '<label class="field-label">Note (Optional)</label>' +
@@ -5619,6 +5620,50 @@
         }
       }
 
+      /** Live "balance after this transfer" line under the amount field. */
+      function syncTransferBalancePreview(fromAcc, toSel, amtInput) {
+        var box = document.getElementById('tr-bal-preview');
+        if (!box) return;
+        if (!fromAcc) { box.innerHTML = ''; return; }
+        var raw = amtInput ? String(amtInput.value).replace(',', '.') : '';
+        var amt = parseFloat(raw);
+        var has = isFinite(amt) && amt > 0;
+        var hide = state.hideBalances;
+        var money = function (v, cur) { return hide ? '&bull;&bull;&bull;&bull;&bull;' : escapeHtml(formatMoney(v, cur)); };
+        var after = Math.round((fromAcc.balance - (has ? amt : 0)) * 100) / 100;
+        var short = has && amt > fromAcc.balance + 1e-9;
+        var cls = 'tr-bal' + (short ? ' is-short' : (has ? ' is-live' : ''));
+
+        var html =
+          '<div class="tr-bal-row"><span>' + escapeHtml(fromAcc.name) + '</span>' +
+            '<span class="mono">' + (has
+              ? money(fromAcc.balance, fromAcc.currency) + ' <span class="tr-bal-arrow">&rarr;</span> <b>' + money(after, fromAcc.currency) + '</b>'
+              : '<b>' + money(fromAcc.balance, fromAcc.currency) + '</b> available') +
+            '</span></div>';
+
+        var toAcc = toSel && state.transferMode === 'internal'
+          ? state.accounts.find(function (a) { return a.id === toSel.value; })
+          : null;
+        if (toAcc && has && !short) {
+          var credited = Math.round(convertCurrency(amt, fromAcc.currency, toAcc.currency) * 100) / 100;
+          html += '<div class="tr-bal-row"><span>' + escapeHtml(toAcc.name) + '</span>' +
+            '<span class="mono">' + money(toAcc.balance, toAcc.currency) + ' <span class="tr-bal-arrow">&rarr;</span> <b class="tr-bal-up">' +
+            money(toAcc.balance + credited, toAcc.currency) + '</b></span></div>';
+        }
+
+        if (fromAcc.frozen) {
+          html += '<div class="tr-bal-msg">&#10052;&#65039; ' + escapeHtml(fromAcc.name) + ' is frozen &mdash; unfreeze it to send money.</div>';
+        } else if (short) {
+          html += '<div class="tr-bal-msg">Not enough money &mdash; ' + money(amt - fromAcc.balance, fromAcc.currency) + ' short.</div>';
+        } else if (has && fromAcc.balance > 0 && after / fromAcc.balance < 0.1) {
+          html += '<div class="tr-bal-msg is-warn">This leaves less than 10% of the balance.</div>';
+        }
+        box.className = cls + (fromAcc.frozen ? ' is-short' : '');
+        box.innerHTML = html;
+        var btn = document.querySelector('#transfer-form button[type="submit"]');
+        if (btn) btn.disabled = Boolean(short || fromAcc.frozen);
+      }
+
       function syncTransferFxPreview() {
         var fromSel = document.getElementById('tr-from-acc');
         var toSel = document.getElementById('tr-to-acc');
@@ -5629,6 +5674,7 @@
         if (!fromSel) return;
         var fromAcc = state.accounts.find(function (a) { return a.id === fromSel.value; });
         if (fromAcc && badge) badge.textContent = fromAcc.currency;
+        syncTransferBalancePreview(fromAcc, toSel, amtInput);
 
         if (!fxBox || !toSel || !fromAcc) return;
         var toAcc = state.accounts.find(function (a) { return a.id === toSel.value; });
