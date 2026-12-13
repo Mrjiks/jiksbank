@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.8.1'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.9.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -626,6 +626,11 @@
         transferFromId: 'acc_main_checking',
         transferHandle: '',
         transferRecipientName: '',
+        extRecName: '',
+        extRecIban: '',
+        extRecCat: '',
+        extRecKey: '',
+        recipientSearch: '',
         transferAmount: '',
         transferMemo: '',
 
@@ -2494,6 +2499,111 @@
         );
       }
 
+      // -------------------------------------------------------------------------
+      // Previous recipients, collected from the ledger (people and companies you paid).
+      // -------------------------------------------------------------------------
+      var IBAN_RE = /\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30})\b/;
+
+      function findIban(text) {
+        var m = String(text || '').toUpperCase().match(IBAN_RE);
+        if (!m) return '';
+        var iban = m[1].replace(/\s+/g, '');
+        return iban.length >= 15 && iban.length <= 34 ? iban : '';
+      }
+
+      function formatIban(iban) {
+        return String(iban || '').replace(/\s+/g, '').replace(/(.{4})/g, '$1 ').trim();
+      }
+
+      function recipientKey(name) {
+        return window.JBCsv.norm(name).replace(/[^a-z0-9&]+/g, ' ').trim();
+      }
+
+      function getLedgerRecipients() {
+        var byKey = {};
+        var list = [];
+        state.transactions.forEach(function (tx) {
+          if (!(Number(tx.amount) < 0)) return;
+          if (tx.subtitle === 'Internal Account Transfer') return;
+          var name = String(tx.title || '').replace(/^Transfer to\s+/i, '').replace(/\s+/g, ' ').trim();
+          var key = recipientKey(name);
+          if (!key) return;
+          var t = Number(tx.ts) || txTimestamp(tx) || 0;
+          var r = byKey[key];
+          if (!r) {
+            r = byKey[key] = { key: key, name: name, count: 0, total: 0, lastTs: -1, lastAmount: 0, currency: tx.currency, accountId: tx.accountId, iban: '', cats: {} };
+            list.push(r);
+          }
+          r.count++;
+          r.total += Math.abs(convertCurrency(Number(tx.amount), tx.currency, state.baseCurrency));
+          var cat = tx.category || 'General';
+          r.cats[cat] = (r.cats[cat] || 0) + 1;
+          var iban = findIban(tx.subtitle) || findIban(tx.note);
+          if (t > r.lastTs) {
+            r.lastTs = t;
+            r.name = name;
+            r.lastAmount = Math.abs(Number(tx.amount));
+            r.currency = tx.currency;
+            r.accountId = tx.accountId;
+            if (iban) r.iban = iban;
+          } else if (iban && !r.iban) {
+            r.iban = iban;
+          }
+        });
+        list.forEach(function (r) {
+          r.category = Object.keys(r.cats).sort(function (a, b) { return r.cats[b] - r.cats[a]; })[0] || 'General';
+        });
+        return list.sort(function (a, b) { return (b.lastTs - a.lastTs) || (b.count - a.count); });
+      }
+
+      function renderRecipientList() {
+        var all = getLedgerRecipients();
+        var q = recipientKey(ui.recipientSearch || '');
+        var hits = q
+          ? all.filter(function (r) { return r.key.indexOf(q) >= 0 || (r.iban && r.iban.toLowerCase().indexOf(q.replace(/\s/g, '')) >= 0); })
+          : all;
+        if (!all.length) {
+          return '<p style="font-size:11.5px;color:var(--muted);">No recipients in your ledger yet. Import a bank or PayPal CSV first, or type a new recipient below.</p>';
+        }
+        if (!hits.length) {
+          return '<p style="font-size:11.5px;color:var(--muted);">No previous recipient matches &ldquo;' + escapeHtml(ui.recipientSearch) + '&rdquo;. Type the details below to pay someone new.</p>';
+        }
+        var shown = hits.slice(0, 6);
+        return shown.map(function (r) {
+          var st = getCategoryStyle(r.category);
+          var sel = ui.extRecKey === r.key;
+          return (
+            '<button type="button" data-action="pick-recipient" data-key="' + escapeHtml(r.key) + '" class="recipient-row' + (sel ? ' is-selected' : '') + '">' +
+              '<span class="cat-badge-icon" style="width:30px;height:30px;background:' + st.bg + ';color:' + st.text + ';">' + escapeHtml(st.icon) + '</span>' +
+              '<span class="recipient-main">' +
+                '<span class="recipient-name">' + escapeHtml(r.name) + '</span>' +
+                '<span class="recipient-meta">' + r.count + ' payment' + (r.count === 1 ? '' : 's') + ' &bull; last ' +
+                  escapeHtml(formatMoney(r.lastAmount, r.currency)) + ' on ' + escapeHtml(r.lastTs > 0 ? formatDateLabel(r.lastTs) : '–') +
+                  (r.iban ? ' &bull; ' + escapeHtml(r.iban.slice(0, 4)) + '…' + escapeHtml(r.iban.slice(-4)) : '') +
+                '</span>' +
+              '</span>' +
+              (sel ? '<span class="recipient-check">&#10003;</span>' : '') +
+            '</button>'
+          );
+        }).join('') +
+        (hits.length > shown.length ? '<div style="font-size:10.5px;color:var(--muted);text-align:center;">' + (hits.length - shown.length) + ' more &mdash; type a name to narrow down</div>' : '');
+      }
+
+      function transferCategoryOptions(selected) {
+        var labels = [];
+        state.categories.forEach(function (c) { if (c.type !== 'credit' && labels.indexOf(c.label) < 0) labels.push(c.label); });
+        ['General', 'Transfer'].forEach(function (l) { if (labels.indexOf(l) < 0) labels.push(l); });
+        if (selected && labels.indexOf(selected) < 0) labels.push(selected);
+        return labels.map(function (l) {
+          var st = getCategoryStyle(l);
+          return '<option value="' + escapeHtml(l) + '" ' + (l === selected ? 'selected' : '') + '>' + escapeHtml(st.icon + ' ' + l) + '</option>';
+        }).join('');
+      }
+
+      function defaultTransferCategory() {
+        return categoryExists('Friends & Family') ? 'Friends & Family' : 'General';
+      }
+
       function renderTransfer() {
         var multiAcc = state.accounts.length >= 2;
         var mode = state.transferMode || 'internal';
@@ -2541,14 +2651,26 @@
               '<label class="field-label">From Account</label>' +
               '<select id="tr-from-acc">' + fromOpts + '</select>' +
             '</div>' +
-            '<div>' +
-              '<label class="field-label">Recipient Name</label>' +
-              '<input id="tr-rec-name" type="text" required placeholder="e.g., Jordan Taylor" />' +
+            '<div class="stack-sm">' +
+              '<label class="field-label" for="tr-rec-search" style="margin-bottom:0;">Pay someone from your ledger</label>' +
+              '<input id="tr-rec-search" type="search" autocomplete="off" value="' + escapeHtml(ui.recipientSearch) + '" placeholder="Search ' + getLedgerRecipients().length + ' previous recipients…" />' +
+              '<div id="tr-rec-list" class="stack-sm" style="gap:6px;">' + renderRecipientList() + '</div>' +
+            '</div>' +
+            '<div class="grid-2">' +
+              '<div>' +
+                '<label class="field-label">Recipient Name</label>' +
+                '<input id="tr-rec-name" type="text" required value="' + escapeHtml(ui.extRecName) + '" placeholder="e.g., Jordan Taylor" />' +
+              '</div>' +
+              '<div>' +
+                '<label class="field-label" for="tr-rec-cat">Category</label>' +
+                '<select id="tr-rec-cat">' + transferCategoryOptions(ui.extRecCat || defaultTransferCategory()) + '</select>' +
+              '</div>' +
             '</div>' +
             '<div>' +
-              '<label class="field-label">Recipient IBAN / Account Number</label>' +
-              '<input id="tr-rec-iban" type="text" class="mono" placeholder="e.g., DE89500500000099887766" />' +
-            '</div>'
+              '<label class="field-label">Recipient IBAN / Account Number (Optional)</label>' +
+              '<input id="tr-rec-iban" type="text" class="mono" value="' + escapeHtml(ui.extRecIban ? formatIban(ui.extRecIban) : '') + '" placeholder="e.g., DE89 5005 0000 0099 8877 66" />' +
+            '</div>' +
+            '<div class="sim-note">&#9432; This records the transfer in JiksBank and lowers the account balance. It does not send real money.</div>'
           );
         } else {
           var sys = PAYMENT_SYSTEMS[ui.transferProviderId] || PAYMENT_SYSTEMS.wero;
@@ -2614,7 +2736,7 @@
                 '<label class="field-label">Note (Optional)</label>' +
                 '<input id="tr-memo" type="text" value="' + escapeHtml(ui.transferMemo) + '" placeholder="e.g., Shared dinner or transfer" />' +
               '</div>' +
-              '<button type="submit" class="btn-primary">Send Transfer</button>' +
+              '<button type="submit" class="btn-primary">' + (mode === 'external' ? 'Record Bank Transfer' : 'Send Transfer') + '</button>' +
             '</form>' +
           '</section>'
         );
@@ -5516,6 +5638,12 @@
         if (nEl) ui.transferRecipientName = nEl.value;
         if (aEl) ui.transferAmount = aEl.value;
         if (mEl) ui.transferMemo = mEl.value;
+        var rn = document.getElementById('tr-rec-name');
+        var ri = document.getElementById('tr-rec-iban');
+        var rc = document.getElementById('tr-rec-cat');
+        if (rn) ui.extRecName = rn.value;
+        if (ri) ui.extRecIban = ri.value.replace(/\s+/g, '');
+        if (rc) ui.extRecCat = rc.value;
       }
 
       function render() {
@@ -5968,6 +6096,32 @@
               break;
             }
 
+            case 'pick-recipient': {
+              captureTransferInputs();
+              var rec = getLedgerRecipients().find(function (r) { return r.key === el.dataset.key; });
+              if (!rec) break;
+              if (ui.extRecKey === rec.key) {
+                // Tapping the picked recipient again clears the choice.
+                ui.extRecKey = '';
+                ui.extRecName = '';
+                ui.extRecIban = '';
+                ui.extRecCat = '';
+                render();
+                break;
+              }
+              ui.extRecKey = rec.key;
+              ui.extRecName = rec.name;
+              ui.extRecIban = rec.iban || '';
+              ui.extRecCat = categoryExists(rec.category) && rec.category !== 'Transfer' ? rec.category : defaultTransferCategory();
+              if (state.accounts.some(function (a) { return a.id === rec.accountId; })) ui.transferFromId = rec.accountId;
+              ui.transferAmount = String(rec.lastAmount.toFixed(2));
+              render();
+              var amtEl = document.getElementById('tr-amount');
+              if (amtEl) { amtEl.focus(); amtEl.select(); }
+              showToast('Filled in ' + rec.name + ' (last amount ' + formatMoney(rec.lastAmount, rec.currency) + ')', 'info');
+              break;
+            }
+
             case 'set-tr-mode':
               if (el.dataset.mode === 'internal' && state.accounts.length < 2) {
                 showToast('Open at least 2 accounts for My Accounts transfers.', 'error');
@@ -6187,6 +6341,20 @@
             ui.transferRecipientName = el.value;
           } else if (el.id === 'tr-memo') {
             ui.transferMemo = el.value;
+          } else if (el.id === 'tr-rec-search') {
+            ui.recipientSearch = el.value;
+            var recList = document.getElementById('tr-rec-list');
+            if (recList) recList.innerHTML = renderRecipientList();
+          } else if (el.id === 'tr-rec-name') {
+            ui.extRecName = el.value;
+            // Typing a different name means a new recipient, not the one picked from the list.
+            if (ui.extRecKey && recipientKey(el.value) !== ui.extRecKey) {
+              ui.extRecKey = '';
+              var rl = document.getElementById('tr-rec-list');
+              if (rl) rl.innerHTML = renderRecipientList();
+            }
+          } else if (el.id === 'tr-rec-iban') {
+            ui.extRecIban = el.value.replace(/\s+/g, '');
           } else if (el.id === 'dep-amount') {
             ui.depositAmount = el.value;
           } else if (el.id === 'dep-wallet-handle') {
@@ -6701,10 +6869,16 @@
               render();
               showToast('Transferred ' + formatMoney(amt, fromAcc.currency) + ' to ' + toAcc.name);
             } else if (mode === 'external') {
-              var recName = (document.getElementById('tr-rec-name').value || '').trim();
-              var recIban = (document.getElementById('tr-rec-iban').value || '').trim();
+              var recName = (document.getElementById('tr-rec-name').value || '').replace(/\s+/g, ' ').trim();
+              var recIban = (document.getElementById('tr-rec-iban').value || '').replace(/\s+/g, '').toUpperCase();
+              var recCatEl = document.getElementById('tr-rec-cat');
+              var recCat = recCatEl && categoryExists(recCatEl.value) ? recCatEl.value : defaultTransferCategory();
               if (!recName) {
                 showToast('Enter recipient name.', 'error');
+                return;
+              }
+              if (recIban && /^[A-Z]{2}\d{2}/.test(recIban) && (recIban.length < 15 || recIban.length > 34)) {
+                showToast('That IBAN looks incomplete. Check it or leave it empty.', 'error');
                 return;
               }
 
@@ -6712,22 +6886,29 @@
               state.transactions.unshift({
                 id: 'tx_' + Date.now(),
                 accountId: fromAcc.id,
-                title: 'Transfer to ' + recName,
-                subtitle: recIban ? ('Bank • ' + recIban) : 'External Bank Transfer',
-                category: 'Transfer',
+                title: recName,
+                subtitle: recIban ? ('Bank transfer • ' + formatIban(recIban)) : 'Bank transfer',
+                category: recCat,
+                ts: todayTs(),
                 status: 'Completed',
                 amount: -amt,
                 currency: fromAcc.currency,
                 date: dateStr,
                 time: timeStr,
-                note: memo || ('Recipient: ' + recName)
+                note: memo
               });
+              sortTransactions();
 
               ui.transferAmount = '';
               ui.transferMemo = '';
+              ui.extRecKey = '';
+              ui.extRecName = '';
+              ui.extRecIban = '';
+              ui.extRecCat = '';
+              ui.recipientSearch = '';
               saveState();
               render();
-              showToast('Sent ' + formatMoney(amt, fromAcc.currency) + ' to ' + recName);
+              showToast('Recorded ' + formatMoney(amt, fromAcc.currency) + ' bank transfer to ' + recName);
             } else {
               var sys = PAYMENT_SYSTEMS[ui.transferProviderId] || PAYMENT_SYSTEMS.wero;
               var handle = (document.getElementById('tr-wallet-handle').value || '').trim();
