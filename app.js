@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.4.2'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.5.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Legacy (unencrypted) prototype storage: only read once to migrate, then wiped.
       var LEGACY_KEYS = ['jiksbank_v12', 'jiksbank_v11', 'jiksbank_v10', 'jiksbank_v9', 'jiksbank_v8', 'jiksbank_v7', 'jiksbank_v6', 'jiksbank_v5', 'novabank_v4'];
@@ -550,6 +550,8 @@
       }
 
       var ui = {
+        activityView: 'ledger',
+        dashPeriod: '6M',
         simAccountId: 'acc_main_checking',
         simDirection: 'debit',
         simCategory: 'Groceries',
@@ -2461,41 +2463,18 @@
 
         var allVisibleSelected = filtered.length > 0 && filtered.every(function (tx) { return Boolean(selectedMap[tx.id]); });
 
-        var catTotals = {};
-        var totalOutUsd = 0;
-        state.transactions.forEach(function (tx) {
-          if (tx.amount < 0) {
-            var usd = convertCurrency(Math.abs(tx.amount), tx.currency, state.baseCurrency);
-            catTotals[tx.category] = (catTotals[tx.category] || 0) + usd;
-            totalOutUsd += usd;
-          }
-        });
-
-        var catKeys = Object.keys(catTotals).sort(function (a, b) {
-          return catTotals[b] - catTotals[a];
-        });
-
-        var breakdownHtml = catKeys.length
-          ? catKeys.map(function (cat) {
-              var amt = catTotals[cat];
-              var pct = totalOutUsd > 0 ? Math.min(100, Math.round((amt / totalOutUsd) * 100)) : 0;
-              var st = getCategoryStyle(cat);
-              return (
-                '<div class="stack-sm" style="gap:4px;">' +
-                  '<div class="row-between" style="font-size:11.5px;">' +
-                    '<span style="font-weight:700;">' + escapeHtml(st.icon) + ' ' + escapeHtml(cat) + '</span>' +
-                    '<span class="mono" style="font-weight:800;">' + escapeHtml(formatMoney(amt, state.baseCurrency)) + ' (' + pct + '%)</span>' +
-                  '</div>' +
-                  '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + st.bar + ';"></div></div>' +
-                '</div>'
-              );
-            }).join('')
-          : '<p style="font-size:12px;color:var(--muted);">No debit spending recorded yet.</p>';
-
         var accOpts = '<option value="ALL" ' + (f.accountId === 'ALL' ? 'selected' : '') + '>All Accounts</option>' +
           state.accounts.map(function (a) {
             return '<option value="' + escapeHtml(a.id) + '" ' + (f.accountId === a.id ? 'selected' : '') + '>' + escapeHtml(a.name) + '</option>';
           }).join('');
+
+        var isDash = ui.activityView === 'dashboard';
+        var viewSwitch =
+          '<div class="seg-group activity-switch" style="grid-template-columns:1fr 1fr;">' +
+            '<button type="button" data-action="activity-view" data-view="ledger" class="seg-tab ' + (isDash ? '' : 'active') + '">&#9776; Ledger</button>' +
+            '<button type="button" data-action="activity-view" data-view="dashboard" class="seg-tab ' + (isDash ? 'active' : '') + '">&#128202; Dashboard</button>' +
+          '</div>';
+        if (isDash) return viewSwitch + renderDashboard(accOpts);
 
         var filterCatLabels = ['ALL'];
         state.categories.forEach(function (c) {
@@ -2542,17 +2521,10 @@
           : '<p style="font-size:12px;color:var(--muted);text-align:center;padding:18px 0;">No transactions match your filter.</p>';
 
         return (
+          viewSwitch +
           '<button type="button" data-action="open-csv-import" data-id="' + escapeHtml(f.accountId !== 'ALL' ? f.accountId : '') + '" class="btn-soft" style="width:100%;padding:11px;border:1.5px dashed #93c5fd;background:#eff6ff;color:var(--primary);border-radius:14px;">' +
             '&#8681; Import Transactions From Bank CSV' +
           '</button>' +
-
-          '<section class="surface-card stack-sm">' +
-            '<div class="row-between">' +
-              '<div class="sec-title">Spending Breakdown</div>' +
-              '<span class="mono" style="font-size:11.5px;font-weight:800;color:var(--muted);">Outflows: ' + escapeHtml(formatMoney(totalOutUsd, state.baseCurrency)) + '</span>' +
-            '</div>' +
-            breakdownHtml +
-          '</section>' +
 
           '<section id="tx-selection-export-bar" class="surface-card stack-sm" style="background:#f8fafc;border-color:#cbd5e1;">' +
             '<div class="row-between">' +
@@ -2612,6 +2584,554 @@
           '</section>'
         );
       }
+
+      // =========================================================================
+      // 7b. ACTIVITY DASHBOARD (charts drawn as plain SVG, no outside libraries)
+      // =========================================================================
+      var DASH_PERIODS = [['1M', '1M'], ['3M', '3M'], ['6M', '6M'], ['12M', '1Y'], ['ALL', 'All']];
+      var MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      var WEEKDAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      var WEEKDAY_PLURAL = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
+      var DAY_MS = 86400000;
+
+      function dashTs(tx) {
+        return Number(tx.ts) || txTimestamp(tx) || todayTs();
+      }
+
+      function dashMoney(v) {
+        return formatMoney(v, state.baseCurrency);
+      }
+
+      /** Short axis labels: €950, €1.2k, €15k. */
+      function dashCompact(v) {
+        var sym = CURRENCY_SYMBOL[state.baseCurrency] || '';
+        var a = Math.abs(v);
+        var sign = v < -1e-9 ? '-' : '';
+        if (a >= 10000) return sign + sym + Math.round(a / 1000) + 'k';
+        if (a >= 1000) return sign + sym + (a / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+        return sign + sym + Math.round(a);
+      }
+
+      /** A round number (1, 2, 2.5, 5 × 10^n) at or above v. */
+      function dashNice(v) {
+        if (!(v > 0)) return 1;
+        var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
+        var steps = [1, 2, 2.5, 5, 10];
+        for (var i = 0; i < steps.length; i++) {
+          if (steps[i] * p >= v - 1e-9) return steps[i] * p;
+        }
+        return 10 * p;
+      }
+
+      function dashMonthLabel(ts, withYear) {
+        var d = new Date(ts);
+        return MONTH_NAMES[d.getUTCMonth()] + (withYear ? ' ' + d.getUTCFullYear() : '');
+      }
+
+      function dashDayLabel(ts) {
+        var d = new Date(ts);
+        return MONTH_NAMES[d.getUTCMonth()] + ' ' + d.getUTCDate();
+      }
+
+      /** Rounded-top column (4px data end, flat on the baseline). */
+      function dashColumn(x, y, w, h, cls) {
+        if (h <= 0.5) return '';
+        var r = Math.min(4, w / 2, h);
+        function f(n) { return n.toFixed(1); }
+        return '<path class="' + cls + '" d="M' + f(x) + ',' + f(y + h) + 'V' + f(y + r) +
+          'Q' + f(x) + ',' + f(y) + ' ' + f(x + r) + ',' + f(y) + 'H' + f(x + w - r) +
+          'Q' + f(x + w) + ',' + f(y) + ' ' + f(x + w) + ',' + f(y + r) + 'V' + f(y + h) + 'Z"/>';
+      }
+
+      /** Horizontal grid lines with value labels on the left. */
+      function dashGrid(geo, minV, maxV) {
+        var out = '';
+        for (var i = 0; i <= 4; i++) {
+          var v = minV + (maxV - minV) * (i / 4);
+          var y = geo.top + geo.h - (geo.h * i / 4);
+          out += '<line class="dash-grid' + (Math.abs(v) < 1e-6 ? ' dash-zero' : '') + '" x1="' + geo.left + '" x2="' + (geo.left + geo.w) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>' +
+            '<text class="dash-axis" x="' + (geo.left - 5) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + escapeHtml(dashCompact(v)) + '</text>';
+        }
+        return out;
+      }
+
+      /** Axis range that starts and ends on round steps (includes 0 when asked). */
+      function dashScale(lo, hi, fromZero) {
+        if (fromZero) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
+        if (hi - lo < 1) hi = lo + 1;
+        var step = dashNice((hi - lo) / 4);
+        var minV = Math.floor(lo / step) * step;
+        var maxV = minV + step * 4;
+        while (maxV < hi - 1e-9) { step = dashNice(step * 1.01); minV = Math.floor(lo / step) * step; maxV = minV + step * 4; }
+        return { min: minV, max: maxV };
+      }
+
+      function dashChartBox(title, sub, legendHtml, body, tipDefault) {
+        return (
+          '<section class="surface-card stack-sm dash-chart">' +
+            '<div>' +
+              '<div class="sec-title">' + title + '</div>' +
+              (sub ? '<div class="sec-sub">' + sub + '</div>' : '') +
+            '</div>' +
+            (legendHtml ? '<div class="dash-legend">' + legendHtml + '</div>' : '') +
+            body +
+            (tipDefault ? '<div class="dash-tip">' + escapeHtml(tipDefault) + '</div>' : '') +
+          '</section>'
+        );
+      }
+
+      function dashLegendItem(cls, label, dashed) {
+        return '<span class="dash-legend-item"><span class="dash-swatch ' + cls + (dashed ? ' is-dashed' : '') + '"></span>' + escapeHtml(label) + '</span>';
+      }
+
+      /** Money in vs money out columns per bucket (one shared axis). */
+      function dashCashFlowSvg(buckets) {
+        var W = 340, H = 180;
+        var geo = { left: 40, top: 8, w: W - 46, h: H - 30 };
+        var sc = dashScale(0, Math.max.apply(null, buckets.map(function (b) { return Math.max(b.inc, b.out); }).concat([1])), true);
+        var gw = geo.w / buckets.length;
+        var bw = Math.max(3, Math.min(14, (gw - 6) / 2));
+        var labelEvery = Math.ceil(buckets.length / 7);
+        var baseY = geo.top + geo.h;
+        var marks = '';
+        buckets.forEach(function (b, i) {
+          var cx = geo.left + gw * i + gw / 2;
+          var hi = geo.h * b.inc / sc.max;
+          var ho = geo.h * b.out / sc.max;
+          var n = b.inc - b.out;
+          var tip = b.full + ': in ' + dashMoney(b.inc) + ' · out ' + dashMoney(b.out) + ' · net ' + (n >= 0 ? '+' : '') + dashMoney(n);
+          marks += '<g class="dash-mark" data-tip="' + escapeHtml(tip) + '">' +
+            '<rect class="dash-hit" x="' + (cx - gw / 2).toFixed(1) + '" y="' + geo.top + '" width="' + gw.toFixed(1) + '" height="' + geo.h + '"/>' +
+            dashColumn(cx - bw - 1, baseY - hi, bw, hi, 'dash-income') +
+            dashColumn(cx + 1, baseY - ho, bw, ho, 'dash-spend') +
+          '</g>';
+          if (i % labelEvery === 0) {
+            marks += '<text class="dash-axis" x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + escapeHtml(b.label) + '</text>';
+          }
+        });
+        return '<svg class="dash-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Money in and out by period">' + dashGrid(geo, sc.min, sc.max) + marks + '</svg>';
+      }
+
+      /** Line chart with a crosshair. series: [{cls, dashed, area, values:[number|null]}]; tips per x index. */
+      function dashLineSvg(xLabels, series, tips, opts) {
+        var W = 340, H = 170;
+        var geo = { left: 40, top: 10, w: W - 50, h: H - 30 };
+        var all = [];
+        series.forEach(function (s) { s.values.forEach(function (v) { if (v !== null && isFinite(v)) all.push(v); }); });
+        if (!all.length) all = [0];
+        var sc = dashScale(Math.min.apply(null, all), Math.max.apply(null, all), Boolean(opts && opts.fromZero));
+        var n = xLabels.length;
+        function px(i) { return geo.left + (n <= 1 ? geo.w / 2 : geo.w * i / (n - 1)); }
+        function py(v) { return geo.top + geo.h - geo.h * (v - sc.min) / (sc.max - sc.min); }
+        var paths = '';
+        series.forEach(function (s) {
+          var d = '', started = false, firstX = null, lastX = null;
+          s.values.forEach(function (v, i) {
+            if (v === null || !isFinite(v)) { started = false; return; }
+            d += (started ? 'L' : 'M') + px(i).toFixed(1) + ',' + py(v).toFixed(1);
+            if (firstX === null) firstX = px(i);
+            lastX = px(i);
+            started = true;
+          });
+          if (!d) return;
+          if (s.area) {
+            var floorY = py(sc.min <= 0 && sc.max >= 0 ? 0 : sc.min).toFixed(1);
+            paths += '<path class="dash-area ' + s.cls + '" d="' + d + 'L' + lastX.toFixed(1) + ',' + floorY + 'L' + firstX.toFixed(1) + ',' + floorY + 'Z"/>';
+          }
+          paths += '<path class="dash-line ' + s.cls + (s.dashed ? ' is-dashed' : '') + '" d="' + d + '"/>';
+        });
+        var colW = geo.w / Math.max(1, n - 1);
+        var hits = '';
+        for (var i = 0; i < n; i++) {
+          if (!tips[i]) continue;
+          var v0 = null;
+          for (var k = series.length - 1; k >= 0; k--) {
+            var sv = series[k].values[i];
+            if (sv !== null && sv !== undefined && isFinite(sv)) { v0 = sv; break; }
+          }
+          hits += '<rect class="dash-hit" data-tip="' + escapeHtml(tips[i]) + '" data-cx="' + px(i).toFixed(1) + '"' +
+            (v0 !== null ? ' data-cy="' + py(v0).toFixed(1) + '"' : '') +
+            ' x="' + (px(i) - colW / 2).toFixed(1) + '" y="' + geo.top + '" width="' + Math.max(2, colW).toFixed(1) + '" height="' + geo.h + '"/>';
+        }
+        var xl = '';
+        xLabels.forEach(function (lab, i) {
+          if (lab) xl += '<text class="dash-axis" x="' + px(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + escapeHtml(lab) + '</text>';
+        });
+        return '<svg class="dash-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + escapeHtml((opts && opts.label) || 'Line chart') + '">' +
+          dashGrid(geo, sc.min, sc.max) + paths + xl +
+          '<line class="dash-cross" x1="-10" x2="-10" y1="' + geo.top + '" y2="' + (geo.top + geo.h) + '"/>' +
+          '<circle class="dash-dot" r="4.5" cx="-20" cy="-20"/>' +
+          hits + '</svg>';
+      }
+
+      /** Picks about 6 evenly spaced x labels, always including the last one. */
+      function dashSparseLabels(labels) {
+        var n = labels.length;
+        var every = Math.max(1, Math.ceil(n / 6));
+        return labels.map(function (lab, i) {
+          if (i === n - 1) return lab;
+          if (i % every === 0 && n - 1 - i >= every * 0.6) return lab;
+          return '';
+        });
+      }
+
+      /** Simple columns, one series. */
+      function dashColumnsSvg(items, cls, label) {
+        var W = 340, H = 150;
+        var geo = { left: 40, top: 8, w: W - 46, h: H - 28 };
+        var sc = dashScale(0, Math.max.apply(null, items.map(function (it) { return it.v; }).concat([1])), true);
+        var gw = geo.w / items.length;
+        var bw = Math.min(22, gw - 8);
+        var marks = '';
+        items.forEach(function (it, i) {
+          var cx = geo.left + gw * i + gw / 2;
+          var h = geo.h * it.v / sc.max;
+          marks += '<g class="dash-mark" data-tip="' + escapeHtml(it.tip) + '">' +
+            '<rect class="dash-hit" x="' + (cx - gw / 2).toFixed(1) + '" y="' + geo.top + '" width="' + gw.toFixed(1) + '" height="' + geo.h + '"/>' +
+            dashColumn(cx - bw / 2, geo.top + geo.h - h, bw, h, cls) +
+          '</g>' +
+          '<text class="dash-axis" x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + escapeHtml(it.label) + '</text>';
+        });
+        return '<svg class="dash-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + escapeHtml(label) + '">' + dashGrid(geo, sc.min, sc.max) + marks + '</svg>';
+      }
+
+      /** Horizontal bar rows (HTML). rows: [{label, value, color, extra, tip}] */
+      function dashBarRows(rows, total) {
+        var maxV = rows.reduce(function (m, r) { return Math.max(m, r.value); }, 0) || 1;
+        return '<div class="stack-sm" style="gap:9px;">' + rows.map(function (r) {
+          var pct = total > 0 ? Math.round(r.value / total * 100) : 0;
+          var w = Math.max(2, Math.round(r.value / maxV * 100));
+          return (
+            '<div class="dash-row" data-tip="' + escapeHtml(r.tip || (r.label + ': ' + dashMoney(r.value) + ', ' + pct + '% of spending')) + '">' +
+              '<div class="row-between" style="font-size:11.5px;gap:8px;">' +
+                '<span style="font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(r.label) + '</span>' +
+                '<span class="mono" style="font-weight:800;flex-shrink:0;">' + escapeHtml(dashMoney(r.value)) +
+                  ' <span style="color:var(--muted);font-weight:700;">' + escapeHtml(r.extra != null ? r.extra : pct + '%') + '</span></span>' +
+              '</div>' +
+              '<div class="bar-track"><div class="bar-fill" style="width:' + w + '%;background:' + r.color + ';"></div></div>' +
+            '</div>'
+          );
+        }).join('') + '</div>';
+      }
+
+      function dashKpi(label, value, note, tone) {
+        return (
+          '<div class="dash-kpi">' +
+            '<div class="dash-kpi-label">' + escapeHtml(label) + '</div>' +
+            '<div class="dash-kpi-value mono' + (tone ? ' ' + tone : '') + '">' + escapeHtml(value) + '</div>' +
+            '<div class="dash-kpi-note">' + (note || '&nbsp;') + '</div>' +
+          '</div>'
+        );
+      }
+
+      function renderDashboard(accOpts) {
+        var f = state.filters;
+        var period = ui.dashPeriod || '6M';
+        var base = state.baseCurrency;
+        var today = todayTs();
+        var todayD = new Date(today);
+        var ty = todayD.getUTCFullYear(), tm = todayD.getUTCMonth();
+        var end = today + DAY_MS;
+
+        var scoped = state.transactions.filter(function (tx) {
+          return f.accountId === 'ALL' || tx.accountId === f.accountId;
+        });
+        // Moves between your own accounts are neither income nor spending.
+        var flows = scoped.filter(function (tx) { return tx.category !== 'Transfer'; });
+        function val(tx) { return convertCurrency(tx.amount, tx.currency, base); }
+        function inRange(tx, a, b) { var t = dashTs(tx); return t >= a && t < b; }
+
+        var monthsBack = { '1M': 1, '3M': 3, '6M': 6, '12M': 12 }[period];
+        var start;
+        if (monthsBack) {
+          start = Date.UTC(ty, tm - monthsBack + 1, 1);
+        } else {
+          var minTs = scoped.reduce(function (m, tx) { return Math.min(m, dashTs(tx)); }, today);
+          var md = new Date(minTs);
+          start = Date.UTC(md.getUTCFullYear(), md.getUTCMonth(), 1);
+        }
+        // Previous period of the same length, for the ▲▼ comparisons.
+        var prevStart = monthsBack ? Date.UTC(ty, tm - 2 * monthsBack + 1, 1) : null;
+        var prevEnd = prevStart !== null ? Math.min(start, prevStart + (end - start)) : null;
+
+        var cur = flows.filter(function (tx) { return inRange(tx, start, end); });
+        var income = 0, spend = 0, prevIncome = 0, prevSpend = 0;
+        cur.forEach(function (tx) { var v = val(tx); if (v >= 0) income += v; else spend -= v; });
+        if (prevStart !== null) {
+          flows.forEach(function (tx) {
+            if (!inRange(tx, prevStart, prevEnd)) return;
+            var v = val(tx);
+            if (v >= 0) prevIncome += v; else prevSpend -= v;
+          });
+        }
+        var days = Math.max(1, Math.round((today - start) / DAY_MS) + 1);
+        var net = income - spend;
+
+        var periodBtns = DASH_PERIODS.map(function (p) {
+          return '<button type="button" data-action="dash-period" data-period="' + p[0] + '" class="seg-tab ' + (period === p[0] ? 'active' : '') + '">' + p[1] + '</button>';
+        }).join('');
+        var startD = new Date(start);
+        var rangeText = dashDayLabel(start) + (startD.getUTCFullYear() !== ty ? ' ' + startD.getUTCFullYear() : '') + ' – ' + dashDayLabel(today) + ' ' + ty;
+
+        var controls =
+          '<section class="stack-sm">' +
+            '<div class="grid-2" style="align-items:center;">' +
+              '<select id="act-acc-filter">' + accOpts + '</select>' +
+              '<div class="dash-range">' + escapeHtml(rangeText) + '<br><span>in ' + escapeHtml(base) + ' · transfers left out</span></div>' +
+            '</div>' +
+            '<div class="seg-group" style="grid-template-columns:repeat(5,1fr);">' + periodBtns + '</div>' +
+          '</section>';
+
+        if (!scoped.length) {
+          return controls + '<section class="surface-card"><p style="font-size:12px;color:var(--muted);text-align:center;padding:18px 0;">No transactions yet. Import a bank CSV or add a transaction to see your charts.</p></section>';
+        }
+
+        function changeNote(now, before, goodWhenLower) {
+          if (prevStart === null || !(before > 0)) return '';
+          var pct = Math.round((now - before) / before * 100);
+          if (pct === 0) return 'same as before';
+          var good = goodWhenLower ? pct < 0 : pct > 0;
+          return '<span class="' + (good ? 'dash-good' : 'dash-bad') + '">' + (pct > 0 ? '▲ ' : '▼ ') + Math.abs(pct) + '%</span> vs previous';
+        }
+
+        // --- Summary tiles
+        var kpis =
+          '<section class="dash-kpis">' +
+            dashKpi('Money in', dashMoney(income), changeNote(income, prevIncome, false), 'dash-good') +
+            dashKpi('Money out', dashMoney(spend), changeNote(spend, prevSpend, true), 'dash-bad') +
+            dashKpi('Net', (net >= 0 ? '+' : '') + dashMoney(net), income > 0 ? (net >= 0 ? 'You kept ' + Math.round(net / income * 100) + '% of income' : 'Spent more than came in') : '', net >= 0 ? 'dash-good' : 'dash-bad') +
+            dashKpi('Spent per day', dashMoney(spend / days), 'average over ' + days + ' day' + (days === 1 ? '' : 's'), '') +
+          '</section>';
+
+        // --- Cash flow: weeks for one month, months otherwise
+        var buckets = [];
+        if (period === '1M') {
+          for (var ws = start; ws < end; ws += 7 * DAY_MS) {
+            var we = Math.min(end, ws + 7 * DAY_MS);
+            buckets.push({ a: ws, b: we, label: dashDayLabel(ws), full: dashDayLabel(ws) + '–' + dashDayLabel(we - DAY_MS), inc: 0, out: 0 });
+          }
+        } else {
+          var multiYear = startD.getUTCFullYear() !== ty;
+          for (var mi = 0; mi < 240; mi++) {
+            var a = Date.UTC(startD.getUTCFullYear(), startD.getUTCMonth() + mi, 1);
+            if (a >= end) break;
+            var b = Date.UTC(startD.getUTCFullYear(), startD.getUTCMonth() + mi + 1, 1);
+            var ad = new Date(a);
+            var lab = MONTH_NAMES[ad.getUTCMonth()];
+            if (multiYear && (ad.getUTCMonth() === 0 || mi === 0)) lab += " '" + String(ad.getUTCFullYear()).slice(2);
+            buckets.push({ a: a, b: b, label: lab, full: dashMonthLabel(a, true), inc: 0, out: 0 });
+          }
+        }
+        cur.forEach(function (tx) {
+          var t = dashTs(tx);
+          for (var i = 0; i < buckets.length; i++) {
+            if (t >= buckets[i].a && t < buckets[i].b) {
+              var v = val(tx);
+              if (v >= 0) buckets[i].inc += v; else buckets[i].out -= v;
+              break;
+            }
+          }
+        });
+        var unit = period === '1M' ? 'week' : 'month';
+        var cashFlow = dashChartBox(
+          'Cash flow',
+          'Money in and out per ' + unit,
+          dashLegendItem('dash-income', 'Money in') + dashLegendItem('dash-spend', 'Money out'),
+          dashCashFlowSvg(buckets),
+          'Tap a ' + unit + ' to see its totals'
+        );
+
+        // --- Balance over time, rebuilt backwards from today's balance
+        var balanceBox;
+        if (state.hideBalances) {
+          balanceBox = '<section class="surface-card stack-sm"><div class="sec-title">Balance over time</div>' +
+            '<p style="font-size:11.5px;color:var(--muted);">Balances are hidden. Tap <b>Show</b> on the Home tab to see this chart.</p></section>';
+        } else {
+          var accs = state.accounts.filter(function (ac) { return f.accountId === 'ALL' || ac.id === f.accountId; });
+          var balNow = accs.reduce(function (s, ac) { return s + convertCurrency(ac.balance, ac.currency, base); }, 0);
+          var totalDays = Math.round((today - start) / DAY_MS) + 1;
+          var stepDays = Math.max(1, Math.ceil(totalDays / 60));
+          var pointDays = [];
+          for (var dd = today; dd >= start; dd -= stepDays * DAY_MS) pointDays.unshift(dd);
+          // Balance at the end of day D = today's balance minus everything dated after D.
+          var later = scoped.map(function (tx) { return { t: dashTs(tx), v: val(tx) }; }).sort(function (x, y) { return y.t - x.t; });
+          var balVals = [];
+          var li = 0, after = 0;
+          for (var pi = pointDays.length - 1; pi >= 0; pi--) {
+            while (li < later.length && later[li].t > pointDays[pi]) { after += later[li].v; li++; }
+            balVals[pi] = balNow - after;
+          }
+          var balTips = pointDays.map(function (d, i) { return dashDayLabel(d) + ' ' + new Date(d).getUTCFullYear() + ': ' + dashMoney(balVals[i]); });
+          var diff = balVals[balVals.length - 1] - balVals[0];
+          balanceBox = dashChartBox(
+            'Balance over time',
+            escapeHtml(accs.length === 1 ? accs[0].name : 'All accounts') + ' · ' + (diff >= 0 ? 'up ' : 'down ') + escapeHtml(dashMoney(Math.abs(diff))) + ' in this period',
+            '',
+            dashLineSvg(dashSparseLabels(pointDays.map(dashDayLabel)), [{ cls: 'dash-balance', area: true, values: balVals }], balTips, { label: 'Balance over time' }),
+            'Today: ' + dashMoney(balNow) + ' · tap the line for other days'
+          );
+        }
+
+        // --- This month vs last month (spending added up day by day)
+        var lmStart = Date.UTC(ty, tm - 1, 1), tmStart = Date.UTC(ty, tm, 1);
+        var lmDays = Math.round((tmStart - lmStart) / DAY_MS);
+        var tmDays = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+        var nDays = Math.max(lmDays, tmDays);
+        var thisDaily = [], lastDaily = [];
+        for (var z = 0; z < nDays; z++) { thisDaily.push(0); lastDaily.push(0); }
+        flows.forEach(function (tx) {
+          var v = val(tx);
+          if (v >= 0) return;
+          var t = dashTs(tx);
+          if (t >= tmStart && t < end) thisDaily[new Date(t).getUTCDate() - 1] -= v;
+          else if (t >= lmStart && t < tmStart) lastDaily[new Date(t).getUTCDate() - 1] -= v;
+        });
+        var todayDom = todayD.getUTCDate();
+        var cumThis = [], cumLast = [], runT = 0, runL = 0;
+        for (var q = 0; q < nDays; q++) {
+          runT += thisDaily[q];
+          runL += lastDaily[q];
+          cumThis.push(q < todayDom ? runT : null);
+          cumLast.push(q < lmDays ? runL : null);
+        }
+        var thisName = MONTH_NAMES[tm], lastName = MONTH_NAMES[(tm + 11) % 12];
+        var spentSoFar = cumThis[todayDom - 1] || 0;
+        var lastSameDay = cumLast[Math.min(todayDom, lmDays) - 1] || 0;
+        var paceDiff = spentSoFar - lastSameDay;
+        var paceTips = cumThis.map(function (v, i) {
+          return 'By day ' + (i + 1) + ': ' + thisName + ' ' + (v === null ? '–' : dashMoney(v)) + ' · ' + lastName + ' ' + (cumLast[i] === null ? '–' : dashMoney(cumLast[i]));
+        });
+        var paceSub = 'By day ' + todayDom + ': ' + escapeHtml(dashMoney(spentSoFar)) +
+          (lastSameDay > 0 || spentSoFar > 0
+            ? ', ' + escapeHtml(dashMoney(Math.abs(paceDiff))) + (paceDiff > 0 ? ' more' : ' less') + ' than ' + lastName + ' by the same day'
+            : '');
+        var pace = dashChartBox(
+          'This month vs last month',
+          paceSub,
+          dashLegendItem('dash-this', thisName) + dashLegendItem('dash-last', lastName, true),
+          dashLineSvg(cumThis.map(function (_, i) { return i === 0 || (i + 1) % 5 === 0 ? String(i + 1) : ''; }),
+            [{ cls: 'dash-last', dashed: true, values: cumLast }, { cls: 'dash-this', values: cumThis }],
+            paceTips, { fromZero: true, label: 'Spending added up through this month and last month' }),
+          'Tap a day to compare both months'
+        );
+
+        // --- Spending by category
+        var catTotals = {};
+        cur.forEach(function (tx) {
+          var v = val(tx);
+          var c = tx.category || 'General';
+          if (v < 0) catTotals[c] = (catTotals[c] || 0) - v;
+        });
+        var catKeys = Object.keys(catTotals).sort(function (a2, b2) { return catTotals[b2] - catTotals[a2]; });
+        var catRows = catKeys.slice(0, 7).map(function (c) {
+          var st = getCategoryStyle(c);
+          return { label: st.icon + ' ' + c, value: catTotals[c], color: st.bar };
+        });
+        if (catKeys.length > 7) {
+          catRows.push({
+            label: 'Other (' + (catKeys.length - 7) + ')',
+            value: catKeys.slice(7).reduce(function (s, c) { return s + catTotals[c]; }, 0),
+            color: 'var(--muted)'
+          });
+        }
+        var categories = dashChartBox(
+          'Spending by category',
+          catRows.length ? escapeHtml(catKeys[0]) + ' is your biggest expense' : 'No spending in this period',
+          '',
+          catRows.length ? dashBarRows(catRows, spend) : '',
+          catRows.length ? 'Tap a row for details' : ''
+        );
+
+        // --- Top shops and payees
+        var merch = {};
+        cur.forEach(function (tx) {
+          var v = val(tx);
+          if (v >= 0) return;
+          var name = String(tx.title || 'Unknown').replace(/\s+/g, ' ').trim();
+          var key = name.toLowerCase();
+          if (!merch[key]) merch[key] = { name: name, v: 0, n: 0 };
+          merch[key].v -= v;
+          merch[key].n += 1;
+        });
+        var merchList = Object.keys(merch).map(function (k) { return merch[k]; })
+          .sort(function (a2, b2) { return b2.v - a2.v; }).slice(0, 6);
+        var merchants = dashChartBox(
+          'Where your money goes',
+          'Top shops and payees by total spent',
+          '',
+          merchList.length
+            ? dashBarRows(merchList.map(function (m) {
+                return {
+                  label: m.name, value: m.v, color: 'var(--primary)', extra: m.n + '×',
+                  tip: m.name + ': ' + dashMoney(m.v) + ' over ' + m.n + ' payment' + (m.n === 1 ? '' : 's') + ', ' + dashMoney(m.v / m.n) + ' on average'
+                };
+              }), spend)
+            : '<p style="font-size:12px;color:var(--muted);">No spending in this period.</p>',
+          merchList.length ? 'Tap a row for the average payment' : ''
+        );
+
+        // --- Spending by weekday
+        var wd = [0, 0, 0, 0, 0, 0, 0], wn = [0, 0, 0, 0, 0, 0, 0];
+        cur.forEach(function (tx) {
+          var v = val(tx);
+          if (v >= 0) return;
+          var i = (new Date(dashTs(tx)).getUTCDay() + 6) % 7;
+          wd[i] -= v;
+          wn[i] += 1;
+        });
+        var busiest = wd.indexOf(Math.max.apply(null, wd));
+        var weekday = dashChartBox(
+          'Spending by weekday',
+          spend > 0 ? 'You spend the most on ' + WEEKDAY_PLURAL[busiest] : 'No spending in this period',
+          '',
+          dashColumnsSvg(WEEKDAY_NAMES.map(function (nm, i) {
+            return { label: nm, v: wd[i], tip: WEEKDAY_PLURAL[i] + ': ' + dashMoney(wd[i]) + ' over ' + wn[i] + ' payment' + (wn[i] === 1 ? '' : 's') };
+          }), 'dash-spend', 'Spending by weekday'),
+          'Tap a day for its total'
+        );
+
+        return controls + kpis + cashFlow + balanceBox + pace + categories + merchants + weekday;
+      }
+
+      /** Tap / hover on a chart mark shows its numbers in the line under that chart. */
+      function dashShowTip(target) {
+        var mark = target.closest('[data-tip]');
+        var box = target.closest('.dash-chart');
+        if (!mark || !box || !box.contains(mark)) return;
+        var tip = box.querySelector('.dash-tip');
+        if (tip) tip.textContent = mark.getAttribute('data-tip');
+        box.querySelectorAll('.is-active').forEach(function (nd) { nd.classList.remove('is-active'); });
+        mark.classList.add('is-active');
+        var cross = box.querySelector('.dash-cross');
+        var dot = box.querySelector('.dash-dot');
+        if (cross && mark.hasAttribute('data-cx')) {
+          var cx = mark.getAttribute('data-cx');
+          cross.setAttribute('x1', cx);
+          cross.setAttribute('x2', cx);
+          cross.classList.add('is-on');
+          if (dot && mark.hasAttribute('data-cy')) {
+            dot.setAttribute('cx', cx);
+            dot.setAttribute('cy', mark.getAttribute('data-cy'));
+            dot.classList.add('is-on');
+          } else if (dot) {
+            dot.classList.remove('is-on');
+          }
+        }
+      }
+
+      document.addEventListener('click', function (e) {
+        if (e.target && e.target.closest) dashShowTip(e.target);
+      });
+      document.addEventListener('pointermove', function (e) {
+        if (e.pointerType === 'mouse' && e.target && e.target.closest) dashShowTip(e.target);
+      });
+      // Sliding a finger along a chart moves the crosshair.
+      document.addEventListener('touchmove', function (e) {
+        var t = e.touches && e.touches[0];
+        if (!t) return;
+        var el = document.elementFromPoint(t.clientX, t.clientY);
+        if (el && el.closest && el.closest('.dash-svg')) dashShowTip(el);
+      }, { passive: true });
 
       // =========================================================================
       // 8. SIM SPEND / EVERYDAY TX SIMULATOR + DYNAMIC CATEGORY MANAGER
@@ -4992,6 +5512,18 @@
               printStatementView(buildStatementHtmlDocument(b3.resolved.items, ui.exportIncludeSummary, b3.scopeLabel, { bodyOnly: true }));
               break;
             }
+
+            case 'activity-view':
+              ui.activityView = el.dataset.view === 'dashboard' ? 'dashboard' : 'ledger';
+              render();
+              var scroller = document.getElementById('main-scroll');
+              if (scroller) scroller.scrollTop = 0;
+              break;
+
+            case 'dash-period':
+              ui.dashPeriod = el.dataset.period || '6M';
+              render();
+              break;
 
             case 'set-tx-type-filter':
               state.filters.txType = el.dataset.txType || 'ALL';

@@ -53,6 +53,20 @@ You only need a free GitHub account. No command line is required.
 4. Tap **Import**. Re-importing an overlapping period skips transactions that are already in the app.
 5. If you correct a transaction's category, tick *Always use this for …* and future imports learn it.
 
+## Dashboard
+
+In the **Activity** tab, tap **Dashboard** (next to **Ledger**) to see charts of your money. Pick an account and a period (1M, 3M, 6M, 1Y, All), then tap any chart to see the exact numbers. The charts are:
+
+- **Summary tiles:** money in, money out, net, and average spending per day, each compared with the previous period.
+- **Cash flow:** money in and out for each month, or for each week in 1M.
+- **Balance over time:** your balance through the period.
+- **This month vs last month:** spending added up day by day, so you can see whether you are ahead or behind.
+- **Spending by category**
+- **Top shops and payees**
+- **Spending by weekday**
+
+Transfers between your own accounts are left out of income and spending.
+
 ## 4. Scan invoices and receipts
 
 In **Add Tx**, tap **Scan QR / barcode** (camera) or **From photo** (a picture or screenshot).
