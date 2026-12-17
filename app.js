@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.10.1'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.11.0'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -408,6 +408,7 @@
           importProfiles: {},
           activeTab: 'home',
           hideBalances: false,
+          holderName: '',
           transferMode: 'internal',
           selectedExternalCardId: 'ext_chase_4418',
           externalCards: createDefaultExternalCards(),
@@ -845,6 +846,7 @@
           importProfiles: importProfiles,
           activeTab: activeTab,
           hideBalances: Boolean(raw.hideBalances),
+          holderName: typeof raw.holderName === 'string' ? raw.holderName.slice(0, 80) : '',
           transferMode: transferMode,
           selectedExternalCardId: selectedExtId,
           externalCards: externalCards,
@@ -4365,6 +4367,188 @@
         ));
       }
 
+      // -------------------------------------------------------------------------
+      // Transfer confirmation (one-page document for a single transaction)
+      // -------------------------------------------------------------------------
+      /** Stable reference like 6b01ab77-757a-4a17-a09c-3f0e12d4b8a1, derived from the transaction. */
+      function txReferenceCode(tx) {
+        var seed = String(tx.id) + '|' + tx.amount + '|' + tx.accountId;
+        var out = '';
+        for (var round = 0; round < 4; round++) {
+          var h = 0x811c9dc5 ^ (round * 0x9e3779b1);
+          for (var i = 0; i < seed.length; i++) {
+            h ^= seed.charCodeAt(i);
+            h = Math.imul(h, 0x01000193) >>> 0;
+          }
+          out += ('00000000' + h.toString(16)).slice(-8);
+        }
+        return out.slice(0, 8) + '-' + out.slice(8, 12) + '-4' + out.slice(13, 16) + '-' + 'a' + out.slice(17, 20) + '-' + out.slice(20, 32);
+      }
+
+      function isoDate(ts) {
+        var d = new Date(ts);
+        if (isNaN(d.getTime())) return '—';
+        return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+      }
+
+      /** Everything the confirmation shows, worked out from one transaction. */
+      function txConfirmationData(tx) {
+        var acc = state.accounts.find(function (a) { return a.id === tx.accountId; }) || {};
+        var out = Number(tx.amount) < 0;
+        var internal = tx.subtitle === 'Internal Account Transfer';
+        var holder = (state.holderName || '').trim();
+        var cpName = String(tx.title || '').replace(/^(Transfer to|Transfer from)\s+/i, '').trim() || '—';
+        var cpIban = findIban(tx.subtitle) || findIban(tx.note) || '';
+        if (internal) {
+          var other = state.accounts.find(function (a) { return a.name === cpName && a.id !== acc.id; });
+          if (other && other.iban) cpIban = other.iban;
+          cpName = (holder || 'Account holder') + ' · ' + cpName;
+        }
+        var type;
+        if (internal) type = 'Internal Transfer';
+        else if (/bank transfer|bank credit|sepa|überweisung|gutschrift/i.test(String(tx.subtitle || '')) || cpIban) type = out ? 'SEPA Credit Transfer' : 'Incoming SEPA Transfer';
+        else if (/paypal/i.test((tx.subtitle || '') + ' ' + (acc.name || ''))) type = out ? 'PayPal Payment' : 'PayPal Payment Received';
+        else type = out ? 'Outgoing Payment' : 'Incoming Payment';
+        var ts = txTimestamp(tx) || Date.now();
+        return {
+          acc: acc,
+          out: out,
+          holder: holder,
+          type: type,
+          valueDate: isoDate(ts),
+          opDate: isoDate(ts) + (tx.time ? ' ' + String(tx.time).slice(0, 5) : ''),
+          status: tx.status || 'Completed',
+          amount: formatMoney(Math.abs(Number(tx.amount)), tx.currency),
+          fee: formatMoney(0, tx.currency),
+          reference: (tx.note || '').trim() || '—',
+          txRef: txReferenceCode(tx),
+          cpName: cpName,
+          cpIban: cpIban ? formatIban(cpIban) : '—',
+          source: tx.source === 'csv' ? 'Bank statement import' : 'Entered in JiksBank',
+          generated: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        };
+      }
+
+      var CONF_CSS =
+        '.jbc{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#0f172a;background:#fff;font-size:11px;line-height:1.35;display:flex;flex-direction:column;min-height:100%;}' +
+        '.jbc *{box-sizing:border-box;}' +
+        '.jbc-band{height:6px;background:linear-gradient(90deg,#1d4ed8,#3b82f6 55%,#10b981);border-radius:3px;}' +
+        '.jbc-top{display:flex;justify-content:space-between;align-items:center;margin:18px 0 6px;}' +
+        '.jbc-brand{display:flex;align-items:center;gap:8px;}' +
+        '.jbc-logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#1d4ed8,#3b82f6);color:#fff;font-weight:900;font-size:16px;display:flex;align-items:center;justify-content:center;}' +
+        '.jbc-word{font-size:16px;font-weight:900;letter-spacing:-.2px;color:#0f172a;}' +
+        '.jbc-word span{color:#1d4ed8;}' +
+        '.jbc-gen{font-size:10px;color:#64748b;text-align:right;}' +
+        '.jbc-title{font-size:21px;font-weight:800;letter-spacing:-.3px;margin:14px 0 16px;}' +
+        '.jbc-head{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start;margin-bottom:22px;}' +
+        '.jbc-holder{font-size:12.5px;font-weight:800;margin-bottom:10px;}' +
+        '.jbc-kv{display:flex;gap:10px;font-size:10.5px;margin-top:4px;}' +
+        '.jbc-kv b{min-width:34px;}' +
+        '.jbc-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.2px;}' +
+        '.jbc-panel{background:#f1f5f9;border-radius:10px;padding:6px 12px;border-left:3px solid #1d4ed8;}' +
+        '.jbc-row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #e2e8f0;}' +
+        '.jbc-row:last-child{border-bottom:none;}' +
+        '.jbc-row b{font-weight:700;color:#334155;white-space:nowrap;}' +
+        '.jbc-row span{text-align:right;word-break:break-word;}' +
+        '.jbc-sec{font-size:12.5px;font-weight:800;margin:0 0 8px;}' +
+        '.jbc-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px;}' +
+        '.jbc-amt{font-size:13px;font-weight:800;}' +
+        '.jbc-amt.out{color:#dc2626;}' +
+        '.jbc-amt.in{color:#059669;}' +
+        '.jbc-status{display:inline-block;padding:1px 8px;border-radius:999px;background:#dcfce7;color:#166534;font-weight:800;font-size:10px;}' +
+        '.jbc-spacer{flex:1;min-height:24px;}' +
+        '.jbc-foot{border-top:1px solid #e2e8f0;padding-top:10px;display:flex;gap:12px;align-items:flex-start;}' +
+        '.jbc-seal{flex-shrink:0;width:54px;height:54px;border-radius:50%;border:2px solid #1d4ed8;color:#1d4ed8;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:7px;font-weight:900;letter-spacing:.6px;text-align:center;line-height:1.15;}' +
+        '.jbc-seal i{font-style:normal;font-size:15px;}' +
+        '.jbc-fine{font-size:8px;color:#64748b;line-height:1.45;}' +
+        '.jbc-fine b{color:#334155;}' +
+        '.jbc-base{display:flex;justify-content:space-between;font-size:8.5px;color:#64748b;margin-top:8px;}' +
+        '@media (max-width:420px){.jbc-head,.jbc-grid{grid-template-columns:1fr;gap:12px;}}' +
+        '@media print{@page{size:A4;margin:14mm;}.jbc{min-height:calc(297mm - 28mm);font-size:11px;}.jbc-head,.jbc-grid{grid-template-columns:1fr 1fr;}' +
+          '.jbc-panel,.jbc-band,.jbc-logo,.jbc-status{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}';
+
+      function txConfirmationHtml(tx) {
+        var d = txConfirmationData(tx);
+        var row = function (k, v, cls) { return '<div class="jbc-row"><b>' + escapeHtml(k) + '</b><span' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</span></div>'; };
+        return (
+          '<style>' + CONF_CSS + '</style>' +
+          '<div class="jbc">' +
+            '<div class="jbc-band"></div>' +
+            '<div class="jbc-top">' +
+              '<div class="jbc-brand"><div class="jbc-logo">J</div><div class="jbc-word">Jiks<span>Bank</span></div></div>' +
+              '<div class="jbc-gen">Generated on ' + escapeHtml(d.generated) + '</div>' +
+            '</div>' +
+            '<div class="jbc-title">Transfer Confirmation</div>' +
+            '<div class="jbc-head">' +
+              '<div>' +
+                '<div class="jbc-holder">' + escapeHtml(d.holder || 'Account holder') + '</div>' +
+                '<div class="jbc-kv"><b>Account</b><span>' + escapeHtml(d.acc.name || '—') + '</span></div>' +
+                '<div class="jbc-kv"><b>IBAN</b><span class="jbc-mono">' + escapeHtml(d.acc.iban ? formatIban(d.acc.iban) : '—') + '</span></div>' +
+                '<div class="jbc-kv"><b>Currency</b><span>' + escapeHtml(d.acc.currency || tx.currency) + '</span></div>' +
+              '</div>' +
+              '<div class="jbc-panel">' +
+                row('Value Date', escapeHtml(d.valueDate)) +
+                row('Operation Date', escapeHtml(d.opDate)) +
+                row('Status', '<span class="jbc-status">' + escapeHtml(d.status) + '</span>') +
+                row('Type', escapeHtml(d.type)) +
+              '</div>' +
+            '</div>' +
+            '<div class="jbc-grid">' +
+              '<div>' +
+                '<div class="jbc-sec">Transfer details</div>' +
+                '<div class="jbc-panel">' +
+                  row('Amount', (d.out ? '−' : '+') + escapeHtml(d.amount), 'jbc-amt ' + (d.out ? 'out' : 'in')) +
+                  row('Fee', escapeHtml(d.fee)) +
+                  row('Reference', escapeHtml(d.reference)) +
+                  row('Transaction Reference', '<span class="jbc-mono">' + escapeHtml(d.txRef) + '</span>') +
+                '</div>' +
+              '</div>' +
+              '<div>' +
+                '<div class="jbc-sec">' + (d.out ? 'Beneficiary details' : 'Payer details') + '</div>' +
+                '<div class="jbc-panel">' +
+                  row('Name', escapeHtml(d.cpName)) +
+                  row('Account Number', '<span class="jbc-mono">' + escapeHtml(d.cpIban) + '</span>') +
+                  row('Category', escapeHtml(tx.category || 'General')) +
+                  row('Recorded via', escapeHtml(d.source)) +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="jbc-spacer"></div>' +
+            '<div class="jbc-foot">' +
+              '<div class="jbc-seal"><i>&#10003;</i>JIKSBANK<br>RECORD</div>' +
+              '<div class="jbc-fine">' +
+                '<b>About this document.</b> JiksBank is a private personal-finance tracker that keeps your records encrypted on your own device. ' +
+                'It is not a bank or payment service and does not move money. This confirmation summarises an entry in the account holder&rsquo;s own JiksBank records' +
+                (tx.source === 'csv' ? ', imported from a bank statement' : '') + '. It is not issued by a bank and is not proof that a payment was made. ' +
+                'Reference ' + escapeHtml(d.txRef.slice(0, 8).toUpperCase()) + ' identifies this entry in JiksBank (Activity &rarr; Ledger).' +
+              '</div>' +
+            '</div>' +
+            '<div class="jbc-base"><span>&copy; ' + new Date().getFullYear() + ' JiksBank &middot; Personal tracker</span><span>Page 1 of 1</span></div>' +
+          '</div>'
+        );
+      }
+
+      function openTxConfirmation(txId) {
+        var tx = state.transactions.find(function (t) { return t.id === txId; });
+        if (!tx) return;
+        openModal('account-detail-modal', (
+          '<div class="stack-md">' +
+            '<div class="row-between">' +
+              '<button type="button" data-action="inspect-tx" data-tx-id="' + escapeHtml(tx.id) + '" class="btn-soft" style="font-size:11.5px;padding:6px 10px;">&larr; Back</button>' +
+              '<div class="sec-title" style="font-size:14px;">Transfer Confirmation</div>' +
+              '<button type="button" data-action="close-modal" class="btn-soft" style="border-radius:50%;width:32px;height:32px;">&times;</button>' +
+            '</div>' +
+            '<div>' +
+              '<label class="field-label" for="conf-holder">Account holder name</label>' +
+              '<input id="conf-holder" type="text" autocomplete="name" maxlength="80" value="' + escapeHtml(state.holderName || '') + '" placeholder="Your full name" />' +
+            '</div>' +
+            '<div class="conf-paper"><div id="conf-doc">' + txConfirmationHtml(tx) + '</div></div>' +
+            '<button type="button" data-action="print-confirmation" data-tx-id="' + escapeHtml(tx.id) + '" class="btn-primary">&#128196; Save as PDF / Print</button>' +
+            '<div class="sim-note" style="text-align:center;">On iPhone: tap Save as PDF, then use the Share button in the print preview to save it to Files.</div>' +
+          '</div>'
+        ));
+      }
+
       function openTxDetailModal(txId) {
         var tx = state.transactions.find(function (t) { return t.id === txId; });
         if (!tx) return;
@@ -4413,6 +4597,7 @@
               '<button type="submit" class="btn-primary" style="padding:9px 12px;font-size:12.5px;">Save Category</button>' +
             '</form>' +
 
+            '<button type="button" data-action="open-confirmation" data-tx-id="' + escapeHtml(tx.id) + '" class="btn-soft" style="width:100%;padding:10px;">&#128196; ' + (tx.amount < 0 ? 'Transfer' : 'Payment') + ' Confirmation</button>' +
             '<button type="button" data-action="delete-tx" data-tx-id="' + escapeHtml(tx.id) + '" class="btn-soft" style="width:100%;padding:9px;background:#fef2f2;color:var(--danger);border:1px solid #fecaca;">Delete Transaction</button>' +
           '</div>'
         ));
@@ -5966,6 +6151,17 @@
               });
               break;
 
+            case 'open-confirmation':
+              openTxConfirmation(el.dataset.txId);
+              break;
+
+            case 'print-confirmation': {
+              var ctx = state.transactions.find(function (t) { return t.id === el.dataset.txId; });
+              if (!ctx) break;
+              printStatementView('<div class="conf-print">' + txConfirmationHtml(ctx) + '</div>');
+              break;
+            }
+
             case 'delete-tx': {
               var delTx = state.transactions.find(function (t) { return t.id === el.dataset.txId; });
               if (!delTx) return;
@@ -6556,6 +6752,14 @@
           } else if (el.id === 'dep-amount') {
             ui.depositAmount = el.value;
             syncDepositBalancePreview();
+          } else if (el.id === 'conf-holder') {
+            state.holderName = el.value.slice(0, 80);
+            var confTxBtn = document.querySelector('[data-action="print-confirmation"]');
+            var confTx = confTxBtn && state.transactions.find(function (t) { return t.id === confTxBtn.dataset.txId; });
+            var confDoc = document.getElementById('conf-doc');
+            if (confTx && confDoc) confDoc.innerHTML = txConfirmationHtml(confTx);
+            clearTimeout(ui.holderSaveTimer);
+            ui.holderSaveTimer = setTimeout(saveState, 600);
           } else if (el.id === 'dep-payer-search') {
             ui.payerSearch = el.value;
             var pl = document.getElementById('dep-payer-list');

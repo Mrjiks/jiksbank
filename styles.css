@@ -1396,6 +1396,9 @@ path.dash-spend, .dash-swatch.dash-spend { fill: var(--chart-out, #dc2626); back
 [data-theme="dark"] .tr-bal.is-short { background: rgba(248, 113, 113, 0.12); }
 [data-theme="dark"] .tr-bal-msg.is-warn { color: #fbbf24; }
 #transfer-form button[type="submit"]:disabled, #deposit-form button[type="submit"]:disabled { opacity: 0.45; cursor: not-allowed; }
+.conf-paper { background: #ffffff; border-radius: 14px; padding: 16px 14px 12px; box-shadow: 0 6px 24px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.06); color-scheme: light; }
+[data-theme="dark"] .conf-paper { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); }
+.conf-print { background: #ffffff; }
 .sim-note { font-size: 11px; color: var(--muted); font-weight: 600; line-height: 1.4; }
 .file-outdated { padding: 10px 12px; border-radius: 12px; background: #fef2f2; border: 1px solid #fecaca; color: #7f1d1d; font-size: 11.5px; line-height: 1.45; font-weight: 600; }
 [data-theme="dark"] .file-outdated { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }
