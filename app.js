@@ -5,7 +5,7 @@
       // 1. CONSTANTS, CURRENCY FX & PAYMENT SYSTEMS REGISTRY
       // =========================================================================
       var APP_VERSION = 13;
-      var APP_BUILD = '13.11.0'; // keep in step with CACHE_VERSION in sw.js
+      var APP_BUILD = '13.11.1'; // keep in step with CACHE_VERSION in sw.js
 
       // Each helper file reports its build. If one on the server is older than this app.js
       // needs (e.g. it was not uploaded), the app says which file to upload instead of misbehaving.
@@ -4430,6 +4430,7 @@
       }
 
       var CONF_CSS =
+        '.jbc-wrap{container-type:inline-size;}' +
         '.jbc{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#0f172a;background:#fff;font-size:11px;line-height:1.35;display:flex;flex-direction:column;min-height:100%;}' +
         '.jbc *{box-sizing:border-box;}' +
         '.jbc-band{height:6px;background:linear-gradient(90deg,#1d4ed8,#3b82f6 55%,#10b981);border-radius:3px;}' +
@@ -4448,8 +4449,10 @@
         '.jbc-panel{background:#f1f5f9;border-radius:10px;padding:6px 12px;border-left:3px solid #1d4ed8;}' +
         '.jbc-row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #e2e8f0;}' +
         '.jbc-row:last-child{border-bottom:none;}' +
-        '.jbc-row b{font-weight:700;color:#334155;white-space:nowrap;}' +
-        '.jbc-row span{text-align:right;word-break:break-word;}' +
+        '.jbc-row b{font-weight:700;color:#334155;white-space:nowrap;flex-shrink:0;}' +
+        '.jbc-row > span{text-align:right;min-width:0;overflow-wrap:anywhere;}' +
+        '.jbc-row.jbc-long{flex-direction:column;gap:2px;}' +
+        '.jbc-row.jbc-long > span{text-align:left;font-size:10.5px;overflow-wrap:anywhere;}' +
         '.jbc-sec{font-size:12.5px;font-weight:800;margin:0 0 8px;}' +
         '.jbc-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px;}' +
         '.jbc-amt{font-size:13px;font-weight:800;}' +
@@ -4463,13 +4466,16 @@
         '.jbc-fine{font-size:8px;color:#64748b;line-height:1.45;}' +
         '.jbc-fine b{color:#334155;}' +
         '.jbc-base{display:flex;justify-content:space-between;font-size:8.5px;color:#64748b;margin-top:8px;}' +
-        '@media (max-width:420px){.jbc-head,.jbc-grid{grid-template-columns:1fr;gap:12px;}}' +
+        '@media (max-width:560px){.jbc-head,.jbc-grid{grid-template-columns:1fr;gap:12px;}}' +
+        '@container (max-width:520px){.jbc-head,.jbc-grid{grid-template-columns:1fr;gap:12px;}}' +
         '@media print{@page{size:A4;margin:14mm;}.jbc{min-height:calc(297mm - 28mm);font-size:11px;}.jbc-head,.jbc-grid{grid-template-columns:1fr 1fr;}' +
           '.jbc-panel,.jbc-band,.jbc-logo,.jbc-status{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}';
 
       function txConfirmationHtml(tx) {
         var d = txConfirmationData(tx);
         var row = function (k, v, cls) { return '<div class="jbc-row"><b>' + escapeHtml(k) + '</b><span' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</span></div>'; };
+        // Long codes (IBAN, reference) go on their own line under the label so they never get squeezed.
+        var longRow = function (k, v) { return '<div class="jbc-row jbc-long"><b>' + escapeHtml(k) + '</b><span class="jbc-mono">' + v + '</span></div>'; };
         return (
           '<style>' + CONF_CSS + '</style>' +
           '<div class="jbc">' +
@@ -4481,7 +4487,7 @@
             '<div class="jbc-title">Transfer Confirmation</div>' +
             '<div class="jbc-head">' +
               '<div>' +
-                '<div class="jbc-holder">' + escapeHtml(d.holder || 'Account holder') + '</div>' +
+                (d.holder ? '<div class="jbc-holder">' + escapeHtml(d.holder) + '</div>' : '') +
                 '<div class="jbc-kv"><b>Account</b><span>' + escapeHtml(d.acc.name || '—') + '</span></div>' +
                 '<div class="jbc-kv"><b>IBAN</b><span class="jbc-mono">' + escapeHtml(d.acc.iban ? formatIban(d.acc.iban) : '—') + '</span></div>' +
                 '<div class="jbc-kv"><b>Currency</b><span>' + escapeHtml(d.acc.currency || tx.currency) + '</span></div>' +
@@ -4500,14 +4506,14 @@
                   row('Amount', (d.out ? '−' : '+') + escapeHtml(d.amount), 'jbc-amt ' + (d.out ? 'out' : 'in')) +
                   row('Fee', escapeHtml(d.fee)) +
                   row('Reference', escapeHtml(d.reference)) +
-                  row('Transaction Reference', '<span class="jbc-mono">' + escapeHtml(d.txRef) + '</span>') +
+                  longRow('Transaction Reference', escapeHtml(d.txRef)) +
                 '</div>' +
               '</div>' +
               '<div>' +
                 '<div class="jbc-sec">' + (d.out ? 'Beneficiary details' : 'Payer details') + '</div>' +
                 '<div class="jbc-panel">' +
                   row('Name', escapeHtml(d.cpName)) +
-                  row('Account Number', '<span class="jbc-mono">' + escapeHtml(d.cpIban) + '</span>') +
+                  longRow('Account Number', escapeHtml(d.cpIban)) +
                   row('Category', escapeHtml(tx.category || 'General')) +
                   row('Recorded via', escapeHtml(d.source)) +
                 '</div>' +
@@ -4542,7 +4548,7 @@
               '<label class="field-label" for="conf-holder">Account holder name</label>' +
               '<input id="conf-holder" type="text" autocomplete="name" maxlength="80" value="' + escapeHtml(state.holderName || '') + '" placeholder="Your full name" />' +
             '</div>' +
-            '<div class="conf-paper"><div id="conf-doc">' + txConfirmationHtml(tx) + '</div></div>' +
+            '<div class="conf-paper jbc-wrap"><div id="conf-doc">' + txConfirmationHtml(tx) + '</div></div>' +
             '<button type="button" data-action="print-confirmation" data-tx-id="' + escapeHtml(tx.id) + '" class="btn-primary">&#128196; Save as PDF / Print</button>' +
             '<div class="sim-note" style="text-align:center;">On iPhone: tap Save as PDF, then use the Share button in the print preview to save it to Files.</div>' +
           '</div>'
